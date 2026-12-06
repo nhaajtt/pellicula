@@ -1,0 +1,14 @@
+[package]
+name = "pellicula-codec"
+description = "Turns a byte stream into pellicula video frames and back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pellicula-format = { path = "../pellicula-format", version = "0.1.0" }
+
+[lints]
+workspace = true

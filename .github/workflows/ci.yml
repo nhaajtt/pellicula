@@ -58,7 +58,18 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install FFmpeg
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg ;;
+            macOS) brew install --quiet ffmpeg ;;
+            Windows) choco install ffmpeg --no-progress -y ;;
+          esac
+          ffmpeg -version | head -n 1
       - run: cargo test --workspace --locked
+        env:
+          PELLICULA_REQUIRE_FFMPEG: "1"
 
   supply-chain:
     name: Dependencies (advisories, licences, sources)

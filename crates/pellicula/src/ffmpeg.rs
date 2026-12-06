@@ -1,0 +1,131 @@
+//! Running `FFmpeg` as a child process.
+//!
+//! `FFmpeg` parses untrusted video, so it is kept at arm's length: a separate
+//! process, given exact file paths (never interpreted as options or URLs),
+//! and allowed to open only local files, a short list of containers and a
+//! short list of video codecs.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+use pellicula_codec::FRAME_LEN;
+
+/// Frames per second of the videos we write.
+pub(crate) const FPS: u32 = 30;
+
+const SIZE: &str = "1920x1080";
+/// Containers the decoder may open: MP4/MOV and Matroska/WebM.
+const FORMATS: &str = "mov,matroska";
+/// Video codecs the decoder may use.
+const CODECS: &str = "h264,hevc,vp8,vp9,av1";
+
+/// `file:` makes `FFmpeg` treat the rest as a plain path, whatever it looks like.
+fn file_url(path: &Path) -> OsString {
+    let mut url = OsString::from("file:");
+    url.push(path);
+    url
+}
+
+fn base(program: &OsStr) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    cmd
+}
+
+fn spawn(mut cmd: Command, program: &OsStr) -> Result<Child> {
+    cmd.spawn().with_context(|| {
+        format!("cannot run {}; install FFmpeg or pass --ffmpeg <path>", Path::new(program).display())
+    })
+}
+
+fn finish(mut child: Child, what: &str) -> Result<()> {
+    let status = child.wait().with_context(|| format!("waiting for FFmpeg ({what})"))?;
+    if !status.success() {
+        bail!("FFmpeg failed while {what} ({status})");
+    }
+    Ok(())
+}
+
+/// Encodes luma frames into an MP4 file.
+pub(crate) struct VideoWriter {
+    child: Child,
+    stdin: Option<BufWriter<ChildStdin>>,
+}
+
+impl VideoWriter {
+    pub(crate) fn create(program: &OsStr, output: &Path, crf: u8) -> Result<Self> {
+        let mut cmd = base(program);
+        cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-video_size", SIZE])
+            .args(["-framerate", &FPS.to_string(), "-i", "pipe:0", "-an"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string()])
+            .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(file_url(output))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+        let mut child = spawn(cmd, program)?;
+        let stdin = child.stdin.take().context("FFmpeg has no input pipe")?;
+        Ok(Self { child, stdin: Some(BufWriter::with_capacity(FRAME_LEN, stdin)) })
+    }
+
+    pub(crate) fn write(&mut self, luma: &[u8]) -> Result<()> {
+        let stdin = self.stdin.as_mut().context("video already finished")?;
+        stdin.write_all(luma).context("FFmpeg stopped accepting frames")
+    }
+
+    pub(crate) fn finish(mut self) -> Result<()> {
+        if let Some(mut stdin) = self.stdin.take() {
+            stdin.flush().context("FFmpeg stopped accepting frames")?;
+        }
+        finish(self.child, "writing the video")
+    }
+}
+
+/// Decodes a video file into luma frames, scaled to the format's frame size.
+pub(crate) struct VideoReader {
+    child: Child,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl VideoReader {
+    pub(crate) fn open(program: &OsStr, input: &Path) -> Result<Self> {
+        let mut cmd = base(program);
+        cmd.args(["-nostdin", "-protocol_whitelist", "file,pipe"])
+            .args(["-format_whitelist", FORMATS, "-codec_whitelist", CODECS])
+            .arg("-i")
+            .arg(file_url(input))
+            .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough"])
+            .args(["-vf", "scale=1920:1080:flags=bicubic"])
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut child = spawn(cmd, program)?;
+        let stdout = child.stdout.take().context("FFmpeg has no output pipe")?;
+        Ok(Self { child, stdout: BufReader::with_capacity(FRAME_LEN, stdout) })
+    }
+
+    /// Fill `luma` with the next frame. Returns `false` at the end of the video.
+    pub(crate) fn read(&mut self, luma: &mut [u8]) -> Result<bool> {
+        let mut filled = 0;
+        while filled < luma.len() {
+            match self.stdout.read(&mut luma[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e).context("reading frames from FFmpeg"),
+            }
+        }
+        match filled {
+            0 => Ok(false),
+            n if n == luma.len() => Ok(true),
+            _ => bail!("FFmpeg ended in the middle of a frame"),
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<()> {
+        drop(self.stdout);
+        finish(self.child, "reading the video")
+    }
+}
