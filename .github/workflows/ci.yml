@@ -48,6 +48,9 @@ jobs:
         include:
           - os: ubuntu-latest
             toolchain: "1.85" # minimum supported version, keep in step with Cargo.toml
+    defaults:
+      run:
+        shell: bash # the same shell on every system
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }} # overrides rust-toolchain.toml
     steps:
