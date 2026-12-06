@@ -13,5 +13,5 @@ mod stream;
 pub use modem::{FRAME_LEN, render};
 pub use pellicula_format::Layout;
 pub use stream::{
-    DecodeError, DecodeStats, EncodeError, EncodeParams, StreamDecoder, StreamEncoder,
+    DecodeError, DecodeStats, EncodeError, EncodeParams, StreamDecoder, StreamEncoder, stream_id_of,
 };

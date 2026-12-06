@@ -1,5 +1,6 @@
 //! Command-line front end.
 
+mod calibrate;
 mod fetch;
 mod ffmpeg;
 mod keys;
@@ -111,6 +112,11 @@ enum Command {
         #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
         yt_dlp: OsString,
     },
+    /// Find the fastest settings a video host leaves readable.
+    Calibrate {
+        #[command(subcommand)]
+        step: Calibrate,
+    },
     /// Show the names and sizes of what a video stores, without extracting.
     List {
         /// Video to read, or all volumes of one in order.
@@ -125,6 +131,32 @@ enum Command {
         /// Video to check, or all volumes of one in order.
         #[arg(required = true, value_name = "VIDEO")]
         inputs: Vec<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Calibrate {
+    /// Write a probe video to upload to the host.
+    Make {
+        /// Video file to write.
+        output: PathBuf,
+        /// Seconds of video per setting. Longer probes judge a host better.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u8).range(1..=120))]
+        seconds: u8,
+        /// Frames per second; run once with 60 to judge `--preset max`.
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u8).range(10..=60))]
+        fps: u8,
+        /// x264 quality of the probe, as for `encode`.
+        #[arg(long, default_value_t = 18, value_parser = clap::value_parser!(u8).range(0..=40))]
+        crf: u8,
+    },
+    /// Read a probe video downloaded from the host and recommend settings.
+    Read {
+        /// The downloaded probe.
+        input: PathBuf,
+        /// Frames per second the probe was made with.
+        #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u8).range(10..=60))]
+        fps: u8,
     },
 }
 
@@ -230,6 +262,18 @@ fn run(cli: Cli) -> Result<()> {
             let identities = open.identities()?;
             let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
             into_place(&output, |partial| decode(&cli.ffmpeg, &inputs, partial, &identities, limit))
+        }
+        Command::Calibrate { step: Calibrate::Make { output, seconds, fps, crf } } => {
+            ensure!(!output.exists(), "{} already exists", output.display());
+            let mut report = String::new();
+            into_place(&output, |partial| {
+                report = calibrate::make(&cli.ffmpeg, partial, seconds, fps, crf)?;
+                Ok(())
+            })?;
+            calibrate::say(&report)
+        }
+        Command::Calibrate { step: Calibrate::Read { input, fps } } => {
+            calibrate::say(&calibrate::read(&cli.ffmpeg, &input, fps)?)
         }
         Command::List { inputs, open } => list(&cli.ffmpeg, &inputs, &open.identities()?),
         Command::Verify { inputs } => verify(&cli.ffmpeg, &inputs),

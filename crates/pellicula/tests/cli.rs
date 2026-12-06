@@ -262,6 +262,56 @@ fn a_video_split_into_volumes_lists_and_decodes_only_when_complete() {
 }
 
 #[test]
+fn calibration_recommends_the_fastest_setting_that_survives() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("calibrate");
+    let dir = &scratch.0;
+    let made = ok(&["calibrate", "make", "probe.mp4", "--seconds", "2"], dir);
+    assert!(made.starts_with("10 s probe at 30 frames per second"), "{made}");
+    assert!(fails(&["calibrate", "make", "probe.mp4"], dir).contains("already exists"));
+
+    // Untouched, everything survives and the fastest setting wins.
+    let clean = ok(&["calibrate", "read", "probe.mp4"], dir);
+    assert_eq!(clean.matches(" ok (worst group missing 0 of 32)").count(), 5, "{clean}");
+    assert!(clean.contains("use: pellicula encode ... --preset fast --fps 30"), "{clean}");
+
+    // Starved of bitrate, the dense settings die and a slower one is advised.
+    ffmpeg(
+        &[
+            "-i",
+            "probe.mp4",
+            "-c:v",
+            "libx264",
+            "-b:v",
+            "1500k",
+            "-maxrate",
+            "2000k",
+            "-bufsize",
+            "3000k",
+            "starved.mp4",
+        ],
+        dir,
+    );
+    let starved = ok(&["calibrate", "read", "starved.mp4"], dir);
+    let fast = starved.lines().find(|line| line.starts_with("--preset fast")).unwrap();
+    assert!(fast.contains("FAILS") || fast.contains("too close"), "{starved}");
+    assert!(!starved.contains("use: pellicula encode ... --preset fast"), "{starved}");
+
+    // An ordinary video is not a probe.
+    fs::write(
+        dir.join("pw.txt"),
+        "a passphrase
+",
+    )
+    .unwrap();
+    fs::write(dir.join("in.bin"), noise(5000)).unwrap();
+    ok(&["encode", "in.bin", "data.mp4", "--passphrase-file", "pw.txt"], dir);
+    assert!(fails(&["calibrate", "read", "data.mp4"], dir).contains("no probe found"));
+}
+
+#[test]
 fn failures_leave_no_output_and_existing_files_are_kept() {
     if !have_ffmpeg() {
         return;

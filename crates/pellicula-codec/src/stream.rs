@@ -275,6 +275,15 @@ impl From<io::Error> for DecodeError {
     }
 }
 
+/// The stream a picture belongs to, if it is a readable frame of one.
+#[must_use]
+pub fn stream_id_of(luma: &[u8]) -> Option<[u8; 8]> {
+    (luma.len() == FRAME_LEN)
+        .then(|| modem::read_header(luma))
+        .flatten()
+        .map(|(header, _)| header.stream_id)
+}
+
 /// What the decoder saw. Useful for judging how close a video is to failing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeStats {
