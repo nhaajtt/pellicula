@@ -74,6 +74,43 @@ jobs:
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: ${{ runner.os == 'Windows' && 'auto' || 'require' }}
 
+  reference:
+    name: Independent decoder
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      - run: pip install --quiet --requirement reference/requirements.txt
+      - run: cargo build --release --locked --package pellicula
+      # A decoder written from docs/FORMAT.md alone must read what we write.
+      - run: reference/check.sh target/release/pellicula
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      - run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 80
+        env:
+          PELLICULA_REQUIRE_FFMPEG: "1"
+          PELLICULA_SANDBOX: require
+
   supply-chain:
     name: Dependencies (advisories, licences, sources)
     runs-on: ubuntu-latest

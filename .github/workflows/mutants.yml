@@ -1,0 +1,42 @@
+name: Mutation tests
+
+# Changes the code in small ways and checks that some test notices. Slow, so
+# it runs weekly and on request rather than on every push.
+on:
+  schedule:
+    - cron: "41 3 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    name: Mutants (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [pellicula-fec, pellicula-format, pellicula-archive]
+    env:
+      PACKAGE: ${{ matrix.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-mutants
+      - run: cargo mutants --package "$PACKAGE" --jobs 4 --no-shuffle
+      - name: Survivors
+        if: failure()
+        run: cat mutants.out/missed.txt mutants.out/timeout.txt 2>/dev/null || true

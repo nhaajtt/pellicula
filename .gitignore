@@ -6,3 +6,4 @@
 /research/**/*.log
 __pycache__/
 !/docs/demo/demo.mp4
+mutants.out*/
