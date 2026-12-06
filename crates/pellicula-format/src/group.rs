@@ -152,6 +152,8 @@ mod tests {
         for (frame, original) in all.iter().zip(&frames) {
             assert_eq!(frame.as_deref(), Some(&original[..]));
         }
+        // Only data is rebuilt; nobody needs the lost parity frame again.
+        assert!(all[6].is_none());
     }
 
     #[test]
