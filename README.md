@@ -3,16 +3,35 @@
 Store files as video that survives lossy re-encoding, and get them back
 byte for byte.
 
-**Status: early development.** Encoding and decoding work and survive
-re-encoding, but the data is **not encrypted yet** and the format may still
-change. Do not rely on it for anything you cannot lose.
+**Status: early development.** Encoding, encryption and decoding work and
+survive re-encoding, but the format may still change. Do not rely on it for
+anything you cannot lose.
 
 ## Use
 
-    pellicula encode notes.zip notes.mp4
-    pellicula decode notes.mp4 notes.zip
+    pellicula keygen my.key
+    pellicula encode notes.zip notes.mp4 --recipient age1...
+    pellicula decode notes.mp4 notes.zip --identity my.key
+
+`keygen` prints the public key to pass as `--recipient`. A passphrase works
+too: `--passphrase` asks on the terminal, `--passphrase-file` reads a file.
+There is no unencrypted mode.
 
 Needs `ffmpeg` on the path, or pass `--ffmpeg <path>`.
+
+## Security
+
+- Everything stored is encrypted and authenticated with the
+  [age](https://age-encryption.org) format. What a video holds can be opened
+  by any age implementation once the bytes are recovered.
+- A video that was modified, cut short or made for another key fails with an
+  error and writes nothing.
+- Secrets come from key files, a passphrase file or the terminal, never from
+  command-line arguments or the environment.
+- FFmpeg runs as a separate process and may only open local files, MP4/MOV
+  and Matroska/WebM containers, and H.264, HEVC, VP8, VP9 and AV1 video.
+
+See the [threat model](docs/THREAT_MODEL.md) for what is and is not covered.
 
 `encode` options trade capacity against the video bitrate needed to survive:
 

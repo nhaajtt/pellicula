@@ -301,6 +301,11 @@ impl<W: Write> StreamDecoder<W> {
         }
     }
 
+    /// The output, for callers that drain it between frames.
+    pub fn get_mut(&mut self) -> &mut W {
+        &mut self.out
+    }
+
     /// Give the decoder the next video frame.
     ///
     /// # Errors
