@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0
+
+- `calibrate make` and `calibrate read`: a probe video that shows which
+  settings a host leaves readable, and recommends the fastest safe one.
+- FFmpeg runs confined on Linux (Landlock) and macOS (`sandbox-exec`);
+  `--sandbox require` refuses to run without it.
+- The stored length is padded, hiding the exact size. Videos written by
+  this version cannot be read by 0.2 and older; older videos still decode.
+- `encode --volume-minutes` splits the output into numbered files;
+  `decode`, `verify` and `list` accept all volumes in order.
+- `list` shows what a video stores without extracting it.
+- Frames are drawn and read on all cores: verifying is about three times
+  faster.
+- A codeword that fails repair is retried with its least clearly read bytes
+  as erasures.
+- A reference decoder in Python, written from the format document, checked
+  in CI; coverage enforced in CI; weekly mutation tests.
+
 ## 0.2.0
 
 - `--preset safe|balanced|fast|max` and `--fps`. The default is now `fast`

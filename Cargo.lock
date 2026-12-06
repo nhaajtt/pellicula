@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "pellicula"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "age",
  "anyhow",
@@ -1116,25 +1116,25 @@ dependencies = [
 
 [[package]]
 name = "pellicula-archive"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "pellicula-codec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pellicula-format",
 ]
 
 [[package]]
 name = "pellicula-fec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
 ]
 
 [[package]]
 name = "pellicula-format"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pellicula-fec",
  "proptest",

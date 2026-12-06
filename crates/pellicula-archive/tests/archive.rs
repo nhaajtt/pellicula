@@ -278,3 +278,56 @@ fn listing_shows_every_entry_and_writes_nothing() {
     let hostile = archive(&[entry(1, "..", None)]);
     assert!(matches!(list(&hostile[..], |_, _| {}), Err(ArchiveError::UnsafeName { .. })));
 }
+
+/// Directory entries for nested names of the given lengths, outermost first.
+fn nested(lengths: &[usize]) -> (Vec<Vec<u8>>, String) {
+    let mut path = String::new();
+    let mut entries = Vec::new();
+    for &length in lengths {
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(&"n".repeat(length));
+        entries.push(entry(1, &path, None));
+    }
+    (entries, path)
+}
+
+#[test]
+fn the_path_limits_are_exact() {
+    // 1024 bytes is the longest path; one more is refused before it is examined.
+    let (entries, path) = nested(&[255, 255, 255, 254, 1]);
+    assert_eq!(path.len(), 1024);
+    assert_eq!(list(&archive(&entries)[..], |_, _| {}).unwrap().dirs, 5);
+    let (entries, path) = nested(&[255, 255, 255, 255, 1]);
+    assert_eq!(path.len(), 1025);
+    assert!(matches!(
+        list(&archive(&entries)[..], |_, _| {}),
+        Err(ArchiveError::Malformed("path too long"))
+    ));
+
+    // 64 levels is the deepest nesting.
+    let (entries, _) = nested(&[1; 64]);
+    assert_eq!(list(&archive(&entries)[..], |_, _| {}).unwrap().dirs, 64);
+    let (entries, _) = nested(&[1; 65]);
+    assert!(matches!(
+        list(&archive(&entries)[..], |_, _| {}),
+        Err(ArchiveError::UnsafeName { why: "nested too deeply", .. })
+    ));
+}
+
+#[test]
+fn errors_describe_themselves_and_keep_their_cause() {
+    use std::error::Error;
+    let dir = Scratch::new("errors");
+    let nowhere = dir.0.join("missing/parent/out");
+    let failed = unpack(&archive(&[])[..], &nowhere, u64::MAX).unwrap_err();
+    assert!(failed.to_string().contains("cannot create"), "{failed}");
+    assert!(failed.source().is_some());
+    assert!(!matches!(failed, ArchiveError::DestinationExists(_)));
+    let odd = ArchiveError::Malformed("the reason");
+    assert!(odd.to_string().contains("the reason"));
+    assert!(odd.source().is_none());
+    assert!(ArchiveError::Duplicate("twice.txt".into()).to_string().contains("twice.txt"));
+    assert!(ArchiveError::TooLarge.to_string().len() > 10);
+}

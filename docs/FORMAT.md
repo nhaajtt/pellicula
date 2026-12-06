@@ -14,7 +14,7 @@ From the outside in:
 | Frame | 1920x1080 luma picture of dark and bright cells | this document |
 | Stream | The bytes carried by all frames, in order | this document |
 | Encryption | An [age v1](https://age-encryption.org/v1) file | age |
-| Compression | An [LZ4 frame](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md) | LZ4 |
+| Compression | An [LZ4 frame](https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md), then padding | LZ4, this document |
 | Archive | Names and contents of files and directories | this document |
 
 A decoder scales every picture to 1920x1080 before reading it, so a host may
@@ -80,6 +80,10 @@ result is cut into `n` blocks of 223 bytes; each gets 32 parity bytes, giving
 A frame whose codewords cannot all be repaired, or whose checksum fails, is
 treated as missing.
 
+A decoder may use how clearly each cell was read. When a codeword does not
+decode, treating its least clearly read bytes as erasures and trying again
+is allowed: the checksum decides whether the result is accepted.
+
 ## Stream
 
 Frames are numbered from 0 and form groups of `k + m`. Frame `s` is in group
@@ -114,6 +118,17 @@ codewords are used as they are, without padding.
 
 Castagnoli polynomial, reflected, initial value and final XOR `FFFFFFFF`.
 The check value of the ASCII string `123456789` is `E3069283`.
+
+## Padding
+
+The LZ4 frame may be followed by LZ4 skippable frames (magic numbers
+`184D2A50` to `184D2A5F`, then a 32-bit little-endian length, then that many
+bytes). An encoder adds them so that the total length `L` before encryption
+is rounded up to a multiple of `2^(e - s)`, where `e = floor(log2 L)` and
+`s = floor(log2 e) + 1`: at most 12 % is added, less for larger streams.
+
+A decoder skips these frames. It must refuse padding bytes that are not
+zero, and any data after the first padding frame other than more padding.
 
 ## Archive
 

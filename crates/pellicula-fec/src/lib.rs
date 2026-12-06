@@ -283,6 +283,19 @@ fn errata_locator(syndromes: &[u8], erasure_locators: impl Iterator<Item = u8>) 
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_error_says_something_different() {
+        let all = [
+            Error::InvalidParity,
+            Error::InvalidLength,
+            Error::InvalidErasure,
+            Error::TooManyErrors,
+        ];
+        let said: std::collections::HashSet<String> = all.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), all.len());
+        assert!(said.iter().all(|text| text.len() > 10));
+    }
+
     fn codeword(rs: &ReedSolomon, data: &[u8]) -> Vec<u8> {
         let mut word = data.to_vec();
         word.resize(data.len() + rs.parity(), 0);

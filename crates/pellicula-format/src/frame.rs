@@ -147,6 +147,15 @@ mod tests {
     }
 
     #[test]
+    fn every_error_says_something_different() {
+        let all =
+            [FrameError::WrongLength, FrameError::Unrecoverable, FrameError::ChecksumMismatch];
+        let said: std::collections::HashSet<String> = all.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), all.len());
+        assert!(said.iter().all(|text| text.len() > 10));
+    }
+
+    #[test]
     fn round_trips_for_every_profile() {
         for p in Layout::CELLS {
             let l = Layout::from_profile(p).unwrap();

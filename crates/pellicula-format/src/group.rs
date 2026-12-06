@@ -135,6 +135,34 @@ mod tests {
     }
 
     #[test]
+    fn fewer_losses_than_parity_are_rebuilt_too() {
+        let (frames, mut all) = group(6, 4, 50);
+        all[2] = None;
+        rebuild(&mut all, 6, 50).unwrap();
+        assert_eq!(all[2].as_deref(), Some(&frames[2][..]));
+    }
+
+    #[test]
+    fn a_lost_parity_frame_is_not_mistaken_for_data() {
+        // The first parity frame sits right after the last data frame.
+        let (frames, mut all) = group(6, 4, 50);
+        all[5] = None;
+        all[6] = None;
+        rebuild(&mut all, 6, 50).unwrap();
+        for (frame, original) in all.iter().zip(&frames) {
+            assert_eq!(frame.as_deref(), Some(&original[..]));
+        }
+    }
+
+    #[test]
+    fn errors_describe_themselves() {
+        let many = GroupError::TooManyMissing { missing: 5, parity: 4 }.to_string();
+        assert!(many.contains('5') && many.contains('4'), "{many}");
+        assert!(GroupError::InvalidShape.to_string().len() > 10);
+        assert_ne!(many, GroupError::InvalidShape.to_string());
+    }
+
+    #[test]
     fn rebuilds_any_loss_up_to_the_parity_count() {
         let (data, mut all) = group(20, 6, 97);
         for i in [0, 3, 7, 19, 21, 25] {

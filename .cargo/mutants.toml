@@ -1,0 +1,9 @@
+# Changes that cannot alter behaviour, so no test can notice them.
+exclude_re = [
+    # An early exit; the syndrome check after repair refuses the same inputs.
+    'replace \* with / in ReedSolomon::decode',
+    # gf256::exp reduces its argument itself.
+    'replace % with \+ in ReedSolomon::decode',
+    # "." and ".." also end in a dot, which a later rule refuses.
+    'replace \|\| with && in check_component',
+]

@@ -106,7 +106,7 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
-      - run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 80
+      - run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 85
         env:
           PELLICULA_REQUIRE_FFMPEG: "1"
           PELLICULA_SANDBOX: require

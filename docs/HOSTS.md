@@ -3,6 +3,24 @@
 How well a video survives depends on the host's encoder, which differs per
 host, per resolution and over time. Check before relying on one.
 
+## The quick way: calibrate
+
+    pellicula calibrate make probe.mp4
+    # upload probe.mp4, wait for processing, then:
+    pellicula fetch https://... back.mp4
+    pellicula calibrate read back.mp4
+
+The probe holds 20 seconds of every setting. The report says which survived
+and names the fastest safe one. Repeat with `--height 720` on `fetch` for
+each quality you might get back, and with `--fps 60` on both commands to
+judge `--preset max`.
+
+A host that gives a whole video one bitrate budget shares it between the
+probe's easy and hard parts, which can flatter the dense settings. Treat the
+answer as a starting point and confirm it on a real upload as below.
+
+## Confirming with real data
+
 1. Encode something of the size you care about:
 
        pellicula encode sample sample.mp4 -R my.key.pub
@@ -47,11 +65,15 @@ above on your own upload.
 
 | Preset | Re-encode | Result |
 |---|---|---|
-| `fast` | 1080p, 10.5 Mbit/s | decodes, nothing lost |
-| `fast` | 1080p, 8.4 Mbit/s and below | fails |
+| `fast` | 1080p, 9.5 Mbit/s and above | decodes, nothing lost |
+| `fast` | 1080p, 9.0 Mbit/s and below | fails |
 | `balanced` | 1080p, 2.7 Mbit/s | decodes, nothing lost |
 | `safe` | 1080p, about 1.5 Mbit/s | decodes; some frames rebuilt |
 | `safe` | 720p round trip, 2.5 Mbit/s and above | decodes |
 | `safe` | 720p round trip, 1.5 Mbit/s and below | fails |
+
+The step from working to failing is abrupt: below the limit whole frames
+are lost at once, and reading cells more cleverly (trust hints) recovers
+only a few of them.
 
 No video made by Pellicula has been uploaded to a real host yet.

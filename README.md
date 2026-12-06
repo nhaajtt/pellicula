@@ -31,10 +31,23 @@ or build it (Rust 1.85 or newer):
     pellicula encode album album.mp4 -R my.key.pub      # file or directory in
     pellicula fetch https://youtu.be/... back.mp4       # download it again (needs yt-dlp)
     pellicula verify back.mp4                           # still decodable? no key needed
+    pellicula list back.mp4 -i my.key                   # what is inside
     pellicula decode back.mp4 restored -i my.key        # into a new directory
 
-With no key options, `encode` and `decode` ask for a passphrase;
+With no key options, `encode`, `list` and `decode` ask for a passphrase;
 `--passphrase-file` reads one from a file. There is no unencrypted mode.
+
+**Pick settings for a host.** `pellicula calibrate make probe.mp4` writes a
+short test video. Upload it, download it, and `pellicula calibrate read`
+tells you the fastest settings that host leaves readable:
+
+    --preset balanced        87 kB/s  ok (worst group missing 0 of 32)
+    --cell 4 --hold 2       175 kB/s  FAILS (group 0 is lost: ...)
+    use: pellicula encode ... --preset balanced --fps 30   (87 kB/s)
+
+**Large inputs.** `--volume-minutes 600` splits the video into
+`album.001.mp4`, `album.002.mp4`, ...; give all of them, in order, to
+`verify`, `list` and `decode`.
 
 Run `verify` on what a host gives back before deleting an original; see
 [checking a video host](docs/HOSTS.md).
@@ -73,8 +86,9 @@ the default: a 1080p video of 4-pixel cells downloaded from YouTube was
 served at 10.7 Mbit/s with every one of its 8.4 million cells still clearly
 dark or bright. `max` has not been tried on a real host.
 
-Encoding and decoding each run at about 1 MB of data per second on a desktop
-PC with the default preset.
+Frames are drawn and read on all processor cores. On a 32-thread desktop
+the default preset encodes about 1.4 MB and verifies about 4.5 MB of data
+per second.
 
 ## Compared with Infinite Storage Glitch
 
@@ -91,6 +105,8 @@ a Python version of DvorakDwarf's idea.
 | What is stored | one file found in the folder | any file or directory, with names |
 | Memory | grows with the file (tens of GB for 100 MB) | constant |
 | Check a download | no | `verify`, without a key |
+| Choose settings for a host | trial and error | `calibrate` |
+| Video decoder | runs with all your rights | confined on Linux and macOS |
 | Download from a host | built in (pytube) | `fetch` (yt-dlp) |
 
 ## Security
@@ -99,16 +115,20 @@ a Python version of DvorakDwarf's idea.
   implementation.
 - Secrets come from key files, a passphrase file or the terminal, never from
   arguments or the environment.
+- The stored length is padded, so the exact size of your data is hidden.
 - Extraction refuses unsafe paths, never overwrites and never leaves the
   destination directory.
-- FFmpeg runs as a separate process limited to local files, MP4/MOV and
-  Matroska/WebM, and H.264, HEVC, VP8, VP9 and AV1.
+- FFmpeg is limited to local files, MP4/MOV and Matroska/WebM, and H.264,
+  HEVC, VP8, VP9 and AV1. On Linux (Landlock) and macOS (`sandbox-exec`) it
+  also runs confined: it can read the one video it is given, write the one
+  file it is asked to create, and use no network. `--sandbox require`
+  refuses to run without that.
 - No `unsafe` code. Parsers are fuzzed and dependencies are checked for
   advisories on every push and daily.
 
 The [threat model](docs/THREAT_MODEL.md) lists what is covered and the known
-gaps: FFmpeg is not sandboxed by the operating system, and the exact size of
-what is stored is visible. Report problems as described in
+gaps: there is no sandbox on Windows, and the approximate size of what is
+stored stays visible. Report problems as described in
 [SECURITY.md](SECURITY.md).
 
 ## Limits
@@ -116,7 +136,7 @@ what is stored is visible. Report problems as described in
 - A host can delete a video or change its encoder. Never keep the only copy
   of something on one, and check that its terms allow this use.
 - Timestamps, permissions and links are not stored.
-- The format is at version 1 and this is a 0.1 release.
+- The format is at version 1 and the program is before 1.0.
 
 ## Development
 
@@ -134,6 +154,10 @@ what is stored is visible. Report problems as described in
 
 End-to-end tests need `ffmpeg`. Fuzz targets are in `fuzz/` and run with
 `cargo fuzz run <target>` on a nightly toolchain.
+
+[`reference/decode.py`](reference/decode.py) is a second decoder, written
+from the format document alone; CI checks that it recovers what the program
+writes. CI also enforces test coverage, and mutation tests run weekly.
 
 ## Licence
 

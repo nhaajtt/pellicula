@@ -98,6 +98,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cells_tile_the_picture_between_the_header_bands() {
+        assert_eq!(HEADER_COLS, 240);
+        assert_eq!(HEADER_BAND, 24);
+        for profile in Layout::CELLS {
+            let layout = Layout::from_profile(profile).unwrap();
+            assert_eq!(layout.cell(), usize::from(profile));
+            assert_eq!(layout.cols() * layout.cell(), WIDTH);
+            let body = HEIGHT - 2 * HEADER_BAND;
+            assert!(layout.rows() * layout.cell() <= body);
+            assert!((layout.rows() + 1) * layout.cell() > body);
+            assert!(layout.body_len() * 8 <= layout.cols() * layout.rows());
+            assert_eq!(layout.body_len(), layout.codewords() * 255);
+        }
+    }
+
+    #[test]
     fn known_profiles() {
         let sizes: Vec<_> = Layout::CELLS
             .iter()

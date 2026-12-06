@@ -254,6 +254,13 @@ impl Reader<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn errors_describe_themselves() {
+        assert!(HeaderError::Unreadable.to_string().contains("unreadable"));
+        assert!(HeaderError::UnsupportedVersion(9).to_string().contains('9'));
+        assert!(HeaderError::Invalid("the reason").to_string().contains("the reason"));
+    }
+
     fn sample() -> Header {
         Header {
             profile: 3,
