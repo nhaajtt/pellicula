@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::thread;
 
 use pellicula_format::header::MAX_GROUP;
 use pellicula_format::{GroupError, Header, HeaderError, Layout, frame, group};
@@ -60,6 +61,32 @@ impl From<io::Error> for EncodeError {
     }
 }
 
+/// Threads used for the per-frame work.
+fn workers() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get().min(16))
+}
+
+/// Apply `work` to every item, on several threads, keeping the order.
+fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = workers();
+    if threads <= 1 || items.len() <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let work = &work;
+    thread::scope(|scope| {
+        let running: Vec<_> = items
+            .chunks(items.len().div_ceil(threads))
+            .map(|part| scope.spawn(move || part.iter().map(work).collect::<Vec<R>>()))
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|thread| {
+                thread.join().unwrap_or_else(|cause| std::panic::resume_unwind(cause))
+            })
+            .collect()
+    })
+}
+
 /// Reads bytes and yields luma frames. Memory use is one group of payloads,
 /// whatever the input size.
 pub struct StreamEncoder<R> {
@@ -70,6 +97,8 @@ pub struct StreamEncoder<R> {
     carry: Option<u8>,
     consumed: u64,
     queue: VecDeque<(Header, Vec<u8>)>,
+    /// Frames drawn ahead, several at a time.
+    drawn: VecDeque<Vec<u8>>,
     done: bool,
 }
 
@@ -98,6 +127,7 @@ impl<R: Read> StreamEncoder<R> {
             carry: None,
             consumed: 0,
             queue: VecDeque::new(),
+            drawn: VecDeque::new(),
             done: false,
         })
     }
@@ -109,15 +139,23 @@ impl<R: Read> StreamEncoder<R> {
     /// [`EncodeError::Io`] if the input fails, [`EncodeError::TooLong`] if
     /// the frame numbering is exhausted.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, EncodeError> {
+        if let Some(luma) = self.drawn.pop_front() {
+            return Ok(Some(luma));
+        }
         if self.queue.is_empty() && !self.done {
             self.fill_group()?;
         }
-        let Some((header, payload)) = self.queue.pop_front() else { return Ok(None) };
+        let batch: Vec<_> = (0..workers()).map_while(|_| self.queue.pop_front()).collect();
         let layout = self.params.layout;
-        // Lengths were fixed when the group was built, so these cannot fail.
-        let body = frame::encode_body(layout, &payload).map_err(|_| EncodeError::TooLong)?;
-        let header = header.encode().map_err(EncodeError::Params)?;
-        Ok(Some(modem::render(layout, &header, &body)))
+        for luma in parallel_map(&batch, |(header, payload)| {
+            // Lengths were fixed when the group was built, so these cannot fail.
+            let body = frame::encode_body(layout, payload).map_err(|_| EncodeError::TooLong)?;
+            let header = header.encode().map_err(EncodeError::Params)?;
+            Ok::<_, EncodeError>(modem::render(layout, &header, &body))
+        }) {
+            self.drawn.push_back(luma?);
+        }
+        Ok(self.drawn.pop_front())
     }
 
     fn fill_group(&mut self) -> Result<(), EncodeError> {
@@ -288,6 +326,8 @@ pub struct StreamDecoder<W> {
     out: W,
     locked: Option<Locked>,
     pending: Option<Pending>,
+    /// Frames seen in full, waiting to be read several at a time.
+    waiting: Vec<Pending>,
     group: Option<Group>,
     next_group: u32,
     finished: bool,
@@ -301,6 +341,7 @@ impl<W: Write> StreamDecoder<W> {
             out,
             locked: None,
             pending: None,
+            waiting: Vec::new(),
             group: None,
             next_group: 0,
             finished: false,
@@ -337,8 +378,11 @@ impl<W: Write> StreamDecoder<W> {
         match &mut self.pending {
             Some(pending) if pending.header == header => pending.sum.add(luma),
             _ => {
-                self.flush_pending()?;
-                self.pending = Some(Pending { header, threshold, sum: Accumulator::new(luma) });
+                let next = Pending { header, threshold, sum: Accumulator::new(luma) };
+                self.waiting.extend(self.pending.replace(next));
+                if self.waiting.len() >= workers() {
+                    self.read_waiting()?;
+                }
             }
         }
         Ok(())
@@ -351,7 +395,8 @@ impl<W: Write> StreamDecoder<W> {
     /// [`DecodeError::NoStream`] if nothing was found, [`DecodeError::Truncated`]
     /// if the stream's end is missing, or any error of [`Self::push_frame`].
     pub fn finish(mut self) -> Result<(W, DecodeStats), DecodeError> {
-        self.flush_pending()?;
+        self.waiting.extend(self.pending.take());
+        self.read_waiting()?;
         if self.locked.is_none() {
             return Err(DecodeError::NoStream);
         }
@@ -386,16 +431,33 @@ impl<W: Write> StreamDecoder<W> {
         true
     }
 
-    fn flush_pending(&mut self) -> Result<(), DecodeError> {
-        let (Some(pending), Some(locked)) = (self.pending.take(), &self.locked) else {
+    /// Read the bodies of all waiting frames, in parallel, then place them
+    /// in order.
+    fn read_waiting(&mut self) -> Result<(), DecodeError> {
+        let waiting = std::mem::take(&mut self.waiting);
+        let Some(layout) = self.locked.as_ref().map(|locked| locked.layout) else {
             return Ok(());
         };
-        let header = pending.header;
-        let group_index = header.group_index();
-        if group_index < self.next_group {
-            return Ok(()); // a late copy of a frame from a finished group
+        let oldest = self.next_group;
+        let bodies = parallel_map(&waiting, |frame| {
+            // A late copy of a frame from a finished group is not worth reading.
+            (frame.header.group_index() >= oldest).then(|| frame.sum.body(layout, frame.threshold))
+        });
+        for (frame, body) in waiting.iter().zip(bodies) {
+            if let Some(body) = body {
+                self.place(frame.header, body.ok())?;
+            }
         }
-        let Ok(payload) = pending.sum.body(locked.layout, pending.threshold) else {
+        Ok(())
+    }
+
+    fn place(&mut self, header: Header, payload: Option<Vec<u8>>) -> Result<(), DecodeError> {
+        let Some(locked) = &self.locked else { return Ok(()) };
+        let group_index = header.group_index();
+        if self.finished || group_index < self.next_group {
+            return Ok(());
+        }
+        let Some(payload) = payload else {
             self.stats.bad_frames += 1;
             return Ok(());
         };

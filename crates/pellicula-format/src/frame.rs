@@ -62,6 +62,11 @@ pub fn encode_body(layout: Layout, payload: &[u8]) -> Result<Vec<u8>, FrameError
     Ok(body)
 }
 
+/// Numbers of least-trusted bytes treated as erasures, tried in order, when
+/// a codeword does not decode on its own. An erasure costs half of what an
+/// unknown error costs, so good hints roughly double what can be repaired.
+const HINT_STEPS: [usize; 7] = [4, 8, 12, 16, 20, 24, 28];
+
 /// Repair the bytes read from a body and return the payload.
 ///
 /// # Errors
@@ -71,6 +76,32 @@ pub fn encode_body(layout: Layout, payload: &[u8]) -> Result<Vec<u8>, FrameError
 /// - [`FrameError::ChecksumMismatch`] if the repaired payload fails its
 ///   checksum, which means a codeword was repaired into the wrong data.
 pub fn decode_body(layout: Layout, body: &[u8]) -> Result<Vec<u8>, FrameError> {
+    decode(layout, body, None)
+}
+
+/// Like [`decode_body`], with a hint for every byte: `trust[i]` says how
+/// clearly byte `i` was read, 0 being a coin toss. When a codeword cannot be
+/// repaired blindly, its least-trusted bytes are treated as missing.
+///
+/// Hints only ever turn a failure into another attempt; the payload checksum
+/// still decides whether the result is accepted.
+///
+/// # Errors
+///
+/// As [`decode_body`]; also [`FrameError::WrongLength`] unless `trust` is as
+/// long as `body`.
+pub fn decode_body_with_trust(
+    layout: Layout,
+    body: &[u8],
+    trust: &[u8],
+) -> Result<Vec<u8>, FrameError> {
+    if trust.len() != body.len() {
+        return Err(FrameError::WrongLength);
+    }
+    decode(layout, body, Some(trust))
+}
+
+fn decode(layout: Layout, body: &[u8], trust: Option<&[u8]>) -> Result<Vec<u8>, FrameError> {
     if body.len() != layout.body_len() {
         return Err(FrameError::WrongLength);
     }
@@ -82,7 +113,16 @@ pub fn decode_body(layout: Layout, body: &[u8]) -> Result<Vec<u8>, FrameError> {
         for (t, byte) in word.iter_mut().enumerate() {
             *byte = body[t * n + i];
         }
-        rs.decode(&mut word, &[]).map_err(|_| FrameError::Unrecoverable)?;
+        if rs.decode(&mut word, &[]).is_err() {
+            // A failed attempt leaves the word as it was read.
+            let trust = trust.ok_or(FrameError::Unrecoverable)?;
+            let mut order: Vec<usize> = (0..CODEWORD).collect();
+            order.sort_by_key(|&t| trust[t * n + i]);
+            HINT_STEPS
+                .iter()
+                .find(|&&count| rs.decode(&mut word, &order[..count]).is_ok())
+                .ok_or(FrameError::Unrecoverable)?;
+        }
         block.extend_from_slice(&word[..CODEWORD_DATA]);
     }
     let (payload, crc) = block.split_at(block.len() - PAYLOAD_CRC);
@@ -137,6 +177,29 @@ mod tests {
         assert_eq!(decode_body(l, &body).unwrap(), data);
         body[1000 + burst] ^= 0xFF;
         assert_eq!(decode_body(l, &body), Err(FrameError::Unrecoverable));
+    }
+
+    #[test]
+    fn trust_hints_repair_what_blind_decoding_cannot() {
+        let l = layout();
+        let data = payload(l);
+        let mut body = encode_body(l, &data).unwrap();
+        // 26 wrong bytes in every codeword: far beyond the 16 repairable blindly.
+        let n = l.codewords();
+        let mut trust = vec![200u8; body.len()];
+        for i in 0..n {
+            for t in 0..26 {
+                let at = (t * 9 + i) % CODEWORD * n + i;
+                body[at] ^= 0x5A;
+                trust[at] = 3;
+            }
+        }
+        assert_eq!(decode_body(l, &body), Err(FrameError::Unrecoverable));
+        assert_eq!(decode_body_with_trust(l, &body, &trust).unwrap(), data);
+        // Hints that point at the wrong bytes do not help, and do no harm.
+        let misleading: Vec<u8> = trust.iter().map(|&t| 203 - t).collect();
+        assert!(decode_body_with_trust(l, &body, &misleading).is_err());
+        assert_eq!(decode_body_with_trust(l, &body, &[]), Err(FrameError::WrongLength));
     }
 
     #[test]

@@ -272,16 +272,41 @@ fn read_array<const N: usize>(input: &mut impl Read) -> Result<[u8; N], ArchiveE
 /// Any [`ArchiveError`]. On error `dest` may hold a partial tree; the caller
 /// decides whether to remove it.
 pub fn unpack<R: Read>(input: R, dest: &Path, max_bytes: u64) -> Result<Summary, ArchiveError> {
+    walk(input, Some(dest), max_bytes, |_, _| {})
+}
+
+/// Read an archive without extracting it, calling `visit` with the path of
+/// every entry and, for a file, its size. Every rule of [`unpack`] is
+/// enforced, so an archive that lists cleanly also extracts.
+///
+/// # Errors
+///
+/// As [`unpack`], except those about the destination.
+pub fn list<R: Read>(
+    input: R,
+    visit: impl FnMut(&str, Option<u64>),
+) -> Result<Summary, ArchiveError> {
+    walk(input, None, u64::MAX, visit)
+}
+
+fn walk<R: Read>(
+    input: R,
+    dest: Option<&Path>,
+    max_bytes: u64,
+    mut visit: impl FnMut(&str, Option<u64>),
+) -> Result<Summary, ArchiveError> {
     let mut input = BufReader::new(input);
     if &read_array::<5>(&mut input)? != MAGIC {
         return Err(ArchiveError::Malformed("wrong signature"));
     }
-    match fs::create_dir(dest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(ArchiveError::DestinationExists(dest.to_owned()));
+    if let Some(dest) = dest {
+        match fs::create_dir(dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(ArchiveError::DestinationExists(dest.to_owned()));
+            }
+            Err(e) => return Err(io_at("cannot create", dest)(e)),
         }
-        Err(e) => return Err(io_at("cannot create", dest)(e)),
     }
 
     let mut summary = Summary::default();
@@ -322,10 +347,14 @@ pub fn unpack<R: Read>(input: R, dest: &Path, max_bytes: u64) -> Result<Summary,
                 return Err(ArchiveError::Malformed("entry outside a listed directory"));
             }
         }
-        let target = stored.split('/').fold(dest.to_owned(), |path, part| path.join(part));
+        let target =
+            dest.map(|dest| stored.split('/').fold(dest.to_owned(), |path, part| path.join(part)));
 
         if tag == TAG_DIR {
-            fs::create_dir(&target).map_err(io_at("cannot create", &target))?;
+            if let Some(target) = &target {
+                fs::create_dir(target).map_err(io_at("cannot create", target))?;
+            }
+            visit(&stored, None);
             dirs.insert(folded);
             summary.dirs += 1;
             continue;
@@ -336,21 +365,33 @@ pub fn unpack<R: Read>(input: R, dest: &Path, max_bytes: u64) -> Result<Summary,
             .checked_add(size)
             .filter(|&total| total <= max_bytes)
             .ok_or(ArchiveError::TooLarge)?;
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-            .map_err(io_at("cannot create", &target))?;
-        let mut file = BufWriter::new(file);
+        visit(&stored, Some(size));
+        let mut file = match &target {
+            Some(target) => Some((
+                BufWriter::new(
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(target)
+                        .map_err(io_at("cannot create", target))?,
+                ),
+                target,
+            )),
+            None => None,
+        };
         let mut left = size;
         while left > 0 {
             let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
             let chunk = buf.get_mut(..want).unwrap_or_default();
             input.read_exact(chunk).map_err(io_stream("cannot read the archive"))?;
-            file.write_all(chunk).map_err(io_at("cannot write", &target))?;
+            if let Some((file, target)) = &mut file {
+                file.write_all(chunk).map_err(io_at("cannot write", target))?;
+            }
             left -= u64::try_from(want).unwrap_or(left);
         }
-        file.flush().map_err(io_at("cannot write", &target))?;
+        if let Some((file, target)) = &mut file {
+            file.flush().map_err(io_at("cannot write", target))?;
+        }
         summary.files += 1;
     }
 }

@@ -3,6 +3,7 @@
 mod fetch;
 mod ffmpeg;
 mod keys;
+mod padding;
 mod pipe;
 mod source;
 
@@ -15,12 +16,13 @@ use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use lz4_flex::frame::{FrameDecoder, FrameEncoder};
+use lz4_flex::frame::FrameEncoder;
 use pellicula_archive::{ArchiveError, Summary};
 use pellicula_codec::{DecodeStats, EncodeParams, Layout, StreamEncoder};
 
 use crate::ffmpeg::VideoWriter;
 use crate::keys::{OpenArgs, SealArgs};
+use crate::padding::{Counting, Unpadded};
 use crate::source::VideoSource;
 
 #[derive(Parser)]
@@ -61,6 +63,14 @@ enum Command {
         /// Frames per second of the video, overriding the preset.
         #[arg(long, value_parser = clap::value_parser!(u8).range(10..=60))]
         fps: Option<u8>,
+        /// Start a new video file every this many minutes, named
+        /// `name.001.mp4`, `name.002.mp4` and so on. Hosts limit how long
+        /// one video may be.
+        #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u32).range(1..=1440))]
+        volume_minutes: Option<u32>,
+        /// Volume length in video frames, for tests.
+        #[arg(long, hide = true, conflicts_with = "volume_minutes")]
+        volume_frames: Option<u64>,
         /// Data frames per protection group.
         #[arg(long, default_value_t = 223, value_parser = clap::value_parser!(u8).range(1..))]
         group_data: u8,
@@ -76,9 +86,11 @@ enum Command {
     },
     /// Recover and decrypt what a video stores, into a new directory.
     Decode {
-        /// Video to read.
-        input: PathBuf,
+        /// Video to read, or all volumes of one in order.
+        #[arg(required = true, num_args = 1.., value_name = "VIDEO")]
+        inputs: Vec<PathBuf>,
         /// Directory to create. It must not exist.
+        #[arg(required = true)]
         output: PathBuf,
         #[command(flatten)]
         open: OpenArgs,
@@ -99,11 +111,20 @@ enum Command {
         #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
         yt_dlp: OsString,
     },
+    /// Show the names and sizes of what a video stores, without extracting.
+    List {
+        /// Video to read, or all volumes of one in order.
+        #[arg(required = true, value_name = "VIDEO")]
+        inputs: Vec<PathBuf>,
+        #[command(flatten)]
+        open: OpenArgs,
+    },
     /// Check that a video can still be decoded and how much damage it has.
     /// Needs no key; run it on what a host gives back before trusting it.
     Verify {
-        /// Video to check.
-        input: PathBuf,
+        /// Video to check, or all volumes of one in order.
+        #[arg(required = true, value_name = "VIDEO")]
+        inputs: Vec<PathBuf>,
     },
 }
 
@@ -166,6 +187,8 @@ fn run(cli: Cli) -> Result<()> {
             cell,
             hold,
             fps,
+            volume_minutes,
+            volume_frames,
             group_data,
             group_parity,
             crf,
@@ -174,11 +197,6 @@ fn run(cli: Cli) -> Result<()> {
             ensure!(
                 usize::from(group_data) + usize::from(group_parity) <= 255,
                 "a group can have at most 255 frames in total"
-            );
-            ensure!(
-                force || !output.exists(),
-                "{} exists; pass --force to replace it",
-                output.display()
             );
             let (preset_cell, preset_hold, preset_fps) = preset.settings();
             let layout = Layout::from_profile(cell.unwrap_or(preset_cell))
@@ -189,21 +207,83 @@ fn run(cli: Cli) -> Result<()> {
             getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
             let params = EncodeParams { layout, group_data, group_parity, stream_id };
             let encryptor = seal.encryptor()?;
-            into_place(&output, |partial| {
-                encode(&cli.ffmpeg, &input, partial, encryptor, params, timing, crf)
-            })
+            let limit = volume_minutes
+                .map(|m| u64::from(m) * 60 * u64::from(timing.fps))
+                .or(volume_frames.filter(|&frames| frames > 0));
+            let mut volumes = Volumes { output, limit, force, made: Vec::new() };
+            let done = encode(&cli.ffmpeg, &input, &mut volumes, encryptor, params, timing, crf)
+                .and_then(|report| volumes.commit().map(|()| report));
+            match done {
+                Ok(report) => Ok(writeln!(io::stdout(), "{report}")?),
+                Err(error) => {
+                    volumes.discard();
+                    Err(error)
+                }
+            }
         }
         Command::Fetch { url, output, height, yt_dlp } => {
             ensure!(!output.exists(), "{} already exists", output.display());
             fetch::fetch(&yt_dlp, &url, &output, height)
         }
-        Command::Decode { input, output, open, max_size } => {
+        Command::Decode { inputs, output, open, max_size } => {
             ensure!(!output.exists(), "{} already exists", output.display());
             let identities = open.identities()?;
             let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
-            into_place(&output, |partial| decode(&cli.ffmpeg, &input, partial, &identities, limit))
+            into_place(&output, |partial| decode(&cli.ffmpeg, &inputs, partial, &identities, limit))
         }
-        Command::Verify { input } => verify(&cli.ffmpeg, &input),
+        Command::List { inputs, open } => list(&cli.ffmpeg, &inputs, &open.identities()?),
+        Command::Verify { inputs } => verify(&cli.ffmpeg, &inputs),
+    }
+}
+
+/// Where a video goes: one file, or numbered volumes of limited length.
+/// Everything is written under temporary names until the whole run succeeds.
+struct Volumes {
+    output: PathBuf,
+    /// Video frames per volume.
+    limit: Option<u64>,
+    force: bool,
+    /// Temporary and final name of every volume started.
+    made: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Volumes {
+    /// Start the next volume and return the temporary path to write it to.
+    fn start(&mut self) -> Result<PathBuf> {
+        let place = if self.limit.is_some() {
+            let number = self.made.len() + 1;
+            let kind = self.output.extension().and_then(|e| e.to_str());
+            self.output.with_extension(
+                kind.map_or_else(|| format!("{number:03}"), |kind| format!("{number:03}.{kind}")),
+            )
+        } else {
+            self.output.clone()
+        };
+        ensure!(
+            self.force || !place.exists(),
+            "{} exists; pass --force to replace it",
+            place.display()
+        );
+        let mut name = place.file_name().context("output has no name")?.to_os_string();
+        name.push(".partial");
+        let partial = place.with_file_name(name);
+        remove(&partial);
+        self.made.push((partial.clone(), place));
+        Ok(partial)
+    }
+
+    fn commit(&self) -> Result<()> {
+        for (partial, place) in &self.made {
+            fs::rename(partial, place)
+                .with_context(|| format!("cannot write {}", place.display()))?;
+        }
+        Ok(())
+    }
+
+    fn discard(&self) {
+        for (partial, _) in &self.made {
+            remove(partial);
+        }
     }
 }
 
@@ -243,12 +323,12 @@ fn has_io_kind(error: &anyhow::Error, kind: io::ErrorKind) -> bool {
 fn encode(
     ffmpeg: &OsString,
     input: &Path,
-    output: &Path,
+    volumes: &mut Volumes,
     encryptor: age::Encryptor,
     params: EncodeParams,
     timing: Timing,
     crf: u8,
-) -> Result<()> {
+) -> Result<String> {
     ensure!(input.exists(), "{} does not exist", input.display());
     let (sealed_out, sealed_in) = pipe::pipe();
 
@@ -258,22 +338,38 @@ fn encode(
     let (drawn, sealed) = thread::scope(|scope| {
         let sealing = scope.spawn(move || -> Result<Summary> {
             let sealed = encryptor.wrap_output(sealed_out)?;
-            let mut packed = FrameEncoder::new(sealed);
+            let mut packed = FrameEncoder::new(Counting::new(sealed));
             let summary = pellicula_archive::pack(input, &mut packed)?;
-            packed.finish()?.finish()?.close();
+            packed.finish()?.pad()?.finish()?.close();
             Ok(summary)
         });
         let drawn = (|| -> Result<u64> {
             let mut encoder = StreamEncoder::new(sealed_in, params)?;
-            let mut video = VideoWriter::create(ffmpeg, output, crf, timing.fps)?;
-            let mut frames = 0u64;
+            let mut video: Option<VideoWriter> = None;
+            let (mut frames, mut in_volume) = (0u64, 0u64);
             while let Some(luma) = encoder.next_frame()? {
                 for _ in 0..timing.hold {
-                    video.write(&luma)?;
+                    if volumes.limit.is_some_and(|limit| in_volume >= limit) {
+                        if let Some(full) = video.take() {
+                            full.finish()?;
+                        }
+                        in_volume = 0;
+                    }
+                    let writer = match &mut video {
+                        Some(writer) => writer,
+                        None => video.insert(VideoWriter::create(
+                            ffmpeg,
+                            &volumes.start()?,
+                            crf,
+                            timing.fps,
+                        )?),
+                    };
+                    writer.write(&luma)?;
+                    in_volume += 1;
                 }
                 frames += 1;
             }
-            video.finish()?;
+            video.context("nothing to encode")?.finish()?;
             Ok(frames)
         })();
         let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the packing thread died")));
@@ -291,28 +387,33 @@ fn encode(
         writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
     }
     let seconds = frames * u64::from(timing.hold) / u64::from(timing.fps);
-    writeln!(
-        io::stdout(),
-        "{} files, {} bytes -> {frames} data frames, {seconds} s of video",
-        summary.files,
-        summary.bytes
-    )?;
-    writeln!(
-        io::stdout(),
-        "after uploading, run `pellicula verify` on the host's copy before deleting anything"
-    )?;
-    Ok(())
+    let files = match volumes.made.len() {
+        1 => String::new(),
+        count => format!(" in {count} files"),
+    };
+    Ok(format!(
+        "{} files, {} bytes -> {frames} data frames, {seconds} s of video{files}\n\
+         after uploading, run `pellicula verify` on the host's copy before deleting anything",
+        summary.files, summary.bytes
+    ))
+}
+
+/// Mark failures that come from the stored stream, not from this machine.
+fn explain(error: ArchiveError) -> anyhow::Error {
+    let stream_fault = matches!(&error, ArchiveError::Malformed(_))
+        || matches!(&error, ArchiveError::Io { what, .. } if what == "cannot read the archive");
+    let error = anyhow::Error::new(error);
+    if stream_fault { error.context("the data is damaged or was modified") } else { error }
 }
 
 fn decode(
     ffmpeg: &OsString,
-    input: &Path,
+    inputs: &[PathBuf],
     output: &Path,
     identities: &[Box<dyn age::Identity>],
     limit: u64,
 ) -> Result<()> {
-    ensure!(input.is_file(), "{} is not a file", input.display());
-    let mut source = VideoSource::open(ffmpeg, input)?;
+    let mut source = VideoSource::open(ffmpeg, inputs)?;
     let decryptor =
         age::Decryptor::new(&mut source).map_err(|e| unwrap_io(e, "not decryptable"))?;
     let plain = decryptor
@@ -321,13 +422,8 @@ fn decode(
 
     // Every chunk is authenticated before it reaches the unpacker; the last
     // one also proves that nothing was cut off.
-    let mut unpacked = FrameDecoder::new(plain);
-    let summary = pellicula_archive::unpack(&mut unpacked, output, limit).map_err(|e| {
-        let stream_fault = matches!(&e, ArchiveError::Malformed(_))
-            || matches!(&e, ArchiveError::Io { what, .. } if what == "cannot read the archive");
-        let error = anyhow::Error::new(e);
-        if stream_fault { error.context("the data is damaged or was modified") } else { error }
-    })?;
+    let mut unpacked = Unpadded::new(plain);
+    let summary = pellicula_archive::unpack(&mut unpacked, output, limit).map_err(explain)?;
     drop(unpacked);
     let stats = source.finish()?;
 
@@ -342,9 +438,41 @@ fn decode(
     Ok(())
 }
 
-fn verify(ffmpeg: &OsString, input: &Path) -> Result<()> {
-    ensure!(input.is_file(), "{} is not a file", input.display());
-    let mut source = VideoSource::open(ffmpeg, input)?;
+fn list(
+    ffmpeg: &OsString,
+    inputs: &[PathBuf],
+    identities: &[Box<dyn age::Identity>],
+) -> Result<()> {
+    let mut source = VideoSource::open(ffmpeg, inputs)?;
+    let decryptor =
+        age::Decryptor::new(&mut source).map_err(|e| unwrap_io(e, "not decryptable"))?;
+    let plain = decryptor
+        .decrypt(identities.iter().map(|identity| &**identity))
+        .map_err(|e| unwrap_io(e, "cannot decrypt"))?;
+
+    let mut out = io::stdout().lock();
+    let mut printed = Ok(());
+    let mut unpacked = Unpadded::new(plain);
+    let summary = pellicula_archive::list(&mut unpacked, |path, size| {
+        let line = match size {
+            Some(size) => writeln!(out, "{size:>14}  {path}"),
+            None => writeln!(out, "{:>14}  {path}/", "-"),
+        };
+        if printed.is_ok() {
+            printed = line;
+        }
+    })
+    .map_err(explain)?;
+    printed?;
+    drop(unpacked);
+    let stats = source.finish()?;
+    report_damage(&stats)?;
+    writeln!(out, "{} files, {} bytes", summary.files, summary.bytes)?;
+    Ok(())
+}
+
+fn verify(ffmpeg: &OsString, inputs: &[PathBuf]) -> Result<()> {
+    let mut source = VideoSource::open(ffmpeg, inputs)?;
     let bytes = io::copy(&mut source, &mut io::sink())?;
     let stats = source.finish()?;
     let parity = u32::from(stats.group_parity);

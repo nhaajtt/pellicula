@@ -201,6 +201,67 @@ fn a_directory_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
 }
 
 #[test]
+fn a_video_split_into_volumes_lists_and_decodes_only_when_complete() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("volumes");
+    let dir = &scratch.0;
+    let data = noise(120_000);
+    fs::create_dir_all(dir.join("album/2026")).unwrap();
+    fs::write(dir.join("album/2026/photo.raw"), &data).unwrap();
+    fs::write(
+        dir.join("album/notes.txt"),
+        "line
+"
+        .repeat(2000),
+    )
+    .unwrap();
+    let public = keygen(dir, "key.txt");
+
+    let said = ok(
+        &[&["encode", "album", "v.mp4", "-r", &public, "--volume-frames", "20"][..], &FAST]
+            .concat(),
+        dir,
+    );
+    assert!(said.contains(" in 3 files"), "{said}");
+    assert_absent(dir, "v.mp4");
+    let all = ["v.001.mp4", "v.002.mp4", "v.003.mp4"];
+    assert_absent(dir, "v.004.mp4");
+
+    assert!(ok(&[&["verify"][..], &all].concat(), dir).ends_with(
+        "ok
+"
+    ));
+    let listed = ok(&[&["list"][..], &all, &["-i", "key.txt"]].concat(), dir);
+    for line in ["-  album/", "120000  album/2026/photo.raw", "10000  album/notes.txt"] {
+        assert!(listed.contains(line), "{listed}");
+    }
+    assert!(
+        listed.ends_with(
+            "2 files, 130000 bytes
+"
+        ),
+        "{listed}"
+    );
+
+    ok(&[&["decode"][..], &all, &["out", "-i", "key.txt"]].concat(), dir);
+    assert_eq!(fs::read(dir.join("out/album/2026/photo.raw")).unwrap(), data);
+
+    // A missing or misplaced volume is an error, never a partial result.
+    for broken in [&["v.001.mp4", "v.003.mp4"][..], &["v.002.mp4", "v.001.mp4", "v.003.mp4"]] {
+        fails(&[&["decode"][..], broken, &["bad", "-i", "key.txt"]].concat(), dir);
+        assert_absent(dir, "bad");
+        fails(&[&["verify"][..], broken].concat(), dir);
+    }
+    // Existing volumes are kept unless replacing them is asked for.
+    let again =
+        [&["encode", "album", "v.mp4", "-r", &public, "--volume-frames", "20"][..], &FAST].concat();
+    assert!(fails(&again, dir).contains("v.001.mp4 exists"));
+    ok(&[&again[..], &["--force"]].concat(), dir);
+}
+
+#[test]
 fn failures_leave_no_output_and_existing_files_are_kept() {
     if !have_ffmpeg() {
         return;

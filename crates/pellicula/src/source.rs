@@ -1,10 +1,11 @@
 //! The byte stream stored in a video, as a reader.
 
-use std::ffi::OsStr;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use pellicula_codec::{DecodeStats, FRAME_LEN, StreamDecoder};
 
 use crate::ffmpeg::VideoReader;
@@ -12,6 +13,9 @@ use crate::ffmpeg::VideoReader;
 /// Pulls frames from a video as bytes are asked for, so memory use does not
 /// grow with the video.
 pub(crate) struct VideoSource {
+    ffmpeg: OsString,
+    /// Videos not opened yet.
+    rest: VecDeque<PathBuf>,
     video: Option<VideoReader>,
     decoder: Option<StreamDecoder<Vec<u8>>>,
     frame: Vec<u8>,
@@ -21,9 +25,17 @@ pub(crate) struct VideoSource {
 }
 
 impl VideoSource {
-    pub(crate) fn open(ffmpeg: &OsStr, input: &Path) -> Result<Self> {
+    /// Read `inputs` one after the other as a single stream.
+    pub(crate) fn open(ffmpeg: &OsStr, inputs: &[PathBuf]) -> Result<Self> {
+        for input in inputs {
+            ensure!(input.is_file(), "{} is not a file", input.display());
+        }
+        let mut rest: VecDeque<PathBuf> = inputs.iter().cloned().collect();
+        let first = rest.pop_front().ok_or_else(|| anyhow::anyhow!("no video given"))?;
         Ok(Self {
-            video: Some(VideoReader::open(ffmpeg, input)?),
+            ffmpeg: ffmpeg.to_owned(),
+            rest,
+            video: Some(VideoReader::open(ffmpeg, &first)?),
             decoder: Some(StreamDecoder::new(Vec::new())),
             frame: vec![0; FRAME_LEN],
             ready: Vec::new(),
@@ -36,30 +48,41 @@ impl VideoSource {
     fn refill(&mut self) -> io::Result<bool> {
         self.ready.clear();
         self.at = 0;
-        let (Some(video), Some(decoder)) = (&mut self.video, &mut self.decoder) else {
-            return Ok(false);
-        };
-        if video.read(&mut self.frame).map_err(io::Error::other)? {
-            decoder.push_frame(&self.frame).map_err(io::Error::other)?;
-            std::mem::swap(&mut self.ready, decoder.get_mut());
+        loop {
+            let (Some(video), Some(decoder)) = (&mut self.video, &mut self.decoder) else {
+                return Ok(false);
+            };
+            if video.read(&mut self.frame).map_err(io::Error::other)? {
+                decoder.push_frame(&self.frame).map_err(io::Error::other)?;
+                std::mem::swap(&mut self.ready, decoder.get_mut());
+                return Ok(true);
+            }
+            let ended = self.video.take();
+            if let Some(next) = self.rest.pop_front() {
+                if let Some(ended) = ended {
+                    ended.finish().map_err(io::Error::other)?;
+                }
+                self.video =
+                    Some(VideoReader::open(&self.ffmpeg, &next).map_err(io::Error::other)?);
+                continue;
+            }
+            // End of the last video: the stream must be complete, and FFmpeg content.
+            if let Some(decoder) = self.decoder.take() {
+                let (rest, stats) = decoder.finish().map_err(io::Error::other)?;
+                self.ready = rest;
+                self.stats = Some(stats);
+            }
+            if let Some(ended) = ended {
+                ended.finish().map_err(io::Error::other)?;
+            }
             return Ok(true);
         }
-        // End of the video: the stream must be complete, and FFmpeg content.
-        if let Some(decoder) = self.decoder.take() {
-            let (rest, stats) = decoder.finish().map_err(io::Error::other)?;
-            self.ready = rest;
-            self.stats = Some(stats);
-        }
-        if let Some(video) = self.video.take() {
-            video.finish().map_err(io::Error::other)?;
-        }
-        Ok(true)
     }
 
     /// Confirm that everything was consumed and report what was seen.
     pub(crate) fn finish(mut self) -> Result<DecodeStats> {
         let mut extra = [0u8; 1];
-        anyhow::ensure!(self.read(&mut extra)? == 0, "unexpected data after the end of the stream");
+        ensure!(self.read(&mut extra)? == 0, "unexpected data after the end of the stream");
         self.stats.ok_or_else(|| anyhow::anyhow!("the video was not read to its end"))
     }
 }

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pellicula_archive::{ArchiveError, check_component, pack, unpack};
+use pellicula_archive::{ArchiveError, check_component, list, pack, unpack};
 
 struct Scratch(PathBuf);
 
@@ -246,4 +246,35 @@ fn component_rules() {
     }
     assert!(check_component(&"x".repeat(255)).is_ok());
     assert!(check_component(&"x".repeat(256)).is_err());
+}
+
+#[test]
+fn listing_shows_every_entry_and_writes_nothing() {
+    let dir = Scratch::new("listing");
+    let root = dir.0.join("album");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("a.txt"), b"hello").unwrap();
+    fs::write(root.join("sub/b.bin"), vec![1u8; 70_000]).unwrap();
+    let mut packed = Vec::new();
+    pack(&root, &mut packed).unwrap();
+
+    let before = fs::read_dir(&dir.0).unwrap().count();
+    let mut seen = Vec::new();
+    let summary = list(&packed[..], |path, size| seen.push((path.to_owned(), size))).unwrap();
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), before);
+    assert_eq!((summary.files, summary.dirs, summary.bytes), (2, 2, 70_005));
+    assert_eq!(
+        seen,
+        [
+            ("album".to_owned(), None),
+            ("album/a.txt".to_owned(), Some(5)),
+            ("album/sub".to_owned(), None),
+            ("album/sub/b.bin".to_owned(), Some(70_000)),
+        ]
+    );
+
+    // The rules of extraction apply to listing too.
+    assert!(list(&packed[..packed.len() - 1], |_, _| {}).is_err());
+    let hostile = archive(&[entry(1, "..", None)]);
+    assert!(matches!(list(&hostile[..], |_, _| {}), Err(ArchiveError::UnsafeName { .. })));
 }

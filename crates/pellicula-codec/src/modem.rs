@@ -48,19 +48,23 @@ pub fn render(layout: Layout, header: &[u8; header::ENCODED_LEN], body: &[u8]) -
     luma
 }
 
-/// Sum of one or more frames of the same picture, for averaging out noise.
+/// One or more copies of the same picture, averaged to cancel noise.
 pub(crate) struct Accumulator {
-    sum: Vec<u32>,
+    first: Vec<u8>,
+    /// Per-pixel sum of all copies, once there is more than one.
+    sum: Option<Vec<u32>>,
     frames: u32,
 }
 
 impl Accumulator {
     pub(crate) fn new(first: &[u8]) -> Self {
-        Self { sum: first.iter().map(|&p| u32::from(p)).collect(), frames: 1 }
+        Self { first: first.to_vec(), sum: None, frames: 1 }
     }
 
     pub(crate) fn add(&mut self, frame: &[u8]) {
-        for (sum, &p) in self.sum.iter_mut().zip(frame) {
+        let first = &self.first;
+        let sum = self.sum.get_or_insert_with(|| first.iter().map(|&p| u32::from(p)).collect());
+        for (sum, &p) in sum.iter_mut().zip(frame) {
             *sum += u32::from(p);
         }
         self.frames += 1;
@@ -70,10 +74,37 @@ impl Accumulator {
     pub(crate) fn body(&self, layout: Layout, threshold: f32) -> Result<Vec<u8>, FrameError> {
         let cells = layout.body_len() * 8;
         #[allow(clippy::cast_precision_loss, clippy::as_conversions)] // small frame counts
-        let scaled = threshold * self.frames as f32;
-        let levels = means(&self.sum, HEADER_BAND, layout.cell(), layout.cols(), cells);
-        frame::decode_body(layout, &slice(&levels, scaled))
+        let copies = self.frames as f32;
+        let levels = match &self.sum {
+            Some(sum) => means(sum, HEADER_BAND, layout.cell(), layout.cols(), cells),
+            None => means(&self.first, HEADER_BAND, layout.cell(), layout.cols(), cells),
+        };
+        let scaled = threshold * copies;
+        frame::decode_body_with_trust(
+            layout,
+            &slice(&levels, scaled),
+            &trust(&levels, scaled, copies),
+        )
     }
+}
+
+/// How clearly each byte was read: the distance of its least clear cell from
+/// the threshold, in grey levels.
+fn trust(levels: &[f32], threshold: f32, copies: f32) -> Vec<u8> {
+    levels
+        .chunks_exact(8)
+        .map(|cells| {
+            let nearest =
+                cells.iter().map(|&level| (level - threshold).abs()).fold(f32::MAX, f32::min);
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::as_conversions
+            )]
+            let clear = (nearest / copies).min(255.0) as u8; // clamped just before
+            clear
+        })
+        .collect()
 }
 
 /// Mean of the inner part of each of the first `count` cells of a grid.
