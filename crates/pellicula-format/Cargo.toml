@@ -1,0 +1,17 @@
+[package]
+name = "pellicula-format"
+description = "On-video data format of pellicula: frame headers, layout and integrity checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+pellicula-fec = { path = "../pellicula-fec", version = "0.1.0" }
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

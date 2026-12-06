@@ -1,0 +1,7 @@
+/target
+*.mp4
+*.mkv
+*.webm
+/research/**/results.csv
+/research/**/*.log
+__pycache__/
