@@ -6,6 +6,7 @@ mod ffmpeg;
 mod keys;
 mod padding;
 mod pipe;
+mod sandbox;
 mod source;
 
 use std::ffi::OsString;
@@ -32,6 +33,17 @@ struct Cli {
     /// `FFmpeg` program to run.
     #[arg(long, global = true, default_value = "ffmpeg", value_name = "PATH")]
     ffmpeg: OsString,
+
+    /// Confine `FFmpeg` with the operating system's sandbox (Linux, macOS).
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t = sandbox::Mode::Auto,
+        env = "PELLICULA_SANDBOX",
+        value_name = "MODE"
+    )]
+    sandbox: sandbox::Mode,
 
     #[command(subcommand)]
     command: Command,
@@ -111,6 +123,22 @@ enum Command {
         /// yt-dlp program to run.
         #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
         yt_dlp: OsString,
+    },
+    /// Run a program confined; used internally to start `FFmpeg`.
+    #[command(hide = true)]
+    SandboxExec {
+        /// Fail if the rules cannot be enforced.
+        #[arg(long)]
+        require: bool,
+        /// File the program may read.
+        #[arg(long)]
+        read: Vec<PathBuf>,
+        /// Existing file the program may overwrite.
+        #[arg(long)]
+        write: Vec<PathBuf>,
+        /// Program and its arguments.
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
     },
     /// Find the fastest settings a video host leaves readable.
     Calibrate {
@@ -194,7 +222,15 @@ fn parse_cell(text: &str) -> Result<u8, String> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    sandbox::set_mode(cli.sandbox);
+    if let Command::SandboxExec { require, read, write, command } = &cli.command {
+        return sandbox::enter(*require, read, write, command).unwrap_or_else(|error| {
+            let _ = writeln!(io::stderr(), "error: {error:#}");
+            ExitCode::from(127)
+        });
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Nothing useful can be done if stderr itself is gone.
@@ -275,6 +311,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Calibrate { step: Calibrate::Read { input, fps } } => {
             calibrate::say(&calibrate::read(&cli.ffmpeg, &input, fps)?)
         }
+        Command::SandboxExec { .. } => bail!("handled before this point"),
         Command::List { inputs, open } => list(&cli.ffmpeg, &inputs, &open.identities()?),
         Command::Verify { inputs } => verify(&cli.ffmpeg, &inputs),
     }

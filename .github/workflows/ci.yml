@@ -71,6 +71,8 @@ jobs:
       - run: cargo test --workspace --locked
         env:
           PELLICULA_REQUIRE_FFMPEG: "1"
+          # Every end-to-end test runs FFmpeg confined where a sandbox exists.
+          PELLICULA_SANDBOX: ${{ runner.os == 'Windows' && 'auto' || 'require' }}
 
   supply-chain:
     name: Dependencies (advisories, licences, sources)

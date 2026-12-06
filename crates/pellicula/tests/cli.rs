@@ -311,6 +311,84 @@ fn calibration_recommends_the_fastest_setting_that_survives() {
     assert!(fails(&["calibrate", "read", "data.mp4"], dir).contains("no probe found"));
 }
 
+/// The confinement `FFmpeg` runs under, tried on harmless programs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_confined_program_reaches_only_the_file_it_was_granted() {
+    let scratch = Scratch::new("sandbox");
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("granted.txt"),
+        "granted
+",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("secret.txt"),
+        "secret
+",
+    )
+    .unwrap();
+    let run = |grant: &[&str], command: &[&str]| {
+        pellicula(&[&["sandbox-exec", "--require"][..], grant, &["--"], command].concat(), dir)
+    };
+
+    // Reading: the granted file, and nothing else in the same directory.
+    let read = run(&["--read", "granted.txt"], &["cat", "granted.txt"]);
+    assert!(read.status.success(), "{}", stderr(&read));
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout),
+        "granted
+"
+    );
+    let denied = run(&["--read", "granted.txt"], &["cat", "secret.txt"]);
+    assert!(!denied.status.success());
+    assert!(!String::from_utf8_lossy(&denied.stdout).contains("secret"));
+
+    // Writing: only the granted file; no new files, no changes elsewhere.
+    let write = run(&["--write", "granted.txt"], &["sh", "-c", "echo changed > granted.txt"]);
+    assert!(write.status.success(), "{}", stderr(&write));
+    assert_eq!(
+        fs::read_to_string(dir.join("granted.txt")).unwrap(),
+        "changed
+"
+    );
+    for script in ["echo x > secret.txt", "echo x > new.txt", "rm secret.txt"] {
+        assert!(!run(&["--write", "granted.txt"], &["sh", "-c", script]).status.success());
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("secret.txt")).unwrap(),
+        "secret
+"
+    );
+    assert_absent(dir, "new.txt");
+}
+
+/// Where no sandbox exists, asking for one is an error, not a silent pass.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn requiring_a_sandbox_fails_where_there_is_none() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("sandbox");
+    let dir = &scratch.0;
+    fs::write(
+        dir.join("pw.txt"),
+        "a passphrase
+",
+    )
+    .unwrap();
+    fs::write(dir.join("in.bin"), noise(5000)).unwrap();
+    let said = fails(
+        &["encode", "in.bin", "a.mp4", "--passphrase-file", "pw.txt", "--sandbox", "require"],
+        dir,
+    );
+    assert!(said.contains("no way to confine"), "{said}");
+    assert_absent(dir, "a.mp4");
+    ok(&["encode", "in.bin", "a.mp4", "--passphrase-file", "pw.txt", "--sandbox", "off"], dir);
+}
+
 #[test]
 fn failures_leave_no_output_and_existing_files_are_kept() {
     if !have_ffmpeg() {

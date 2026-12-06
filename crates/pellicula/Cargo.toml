@@ -10,7 +10,7 @@ repository.workspace = true
 [dependencies]
 age = "0.12.1"
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.3"
 lz4_flex = "0.14.2"
 pellicula-archive = { version = "0.2.0", path = "../pellicula-archive" }
@@ -24,3 +24,6 @@ workspace = true
 age = "0.12.1"
 lz4_flex = "0.14.2"
 pellicula-codec = { path = "../pellicula-codec", version = "0.2.0" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"

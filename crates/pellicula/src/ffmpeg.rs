@@ -14,6 +14,8 @@ use std::thread::{self, JoinHandle};
 use anyhow::{Context, Result, bail};
 use pellicula_codec::FRAME_LEN;
 
+use crate::sandbox::{self, Grant};
+
 const SIZE: &str = "1920x1080";
 /// Containers the decoder may open: MP4/MOV and Matroska/WebM.
 const FORMATS: &str = "mov,matroska";
@@ -27,10 +29,10 @@ fn file_url(path: &Path) -> OsString {
     url
 }
 
-fn base(program: &OsStr) -> Command {
-    let mut cmd = Command::new(program);
+fn base(program: &OsStr, grant: &Grant<'_>) -> Result<Command> {
+    let mut cmd = sandbox::command(program, grant)?;
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    cmd
+    Ok(cmd)
 }
 
 fn spawn(mut cmd: Command, program: &OsStr) -> Result<Child> {
@@ -58,7 +60,11 @@ pub(crate) struct VideoWriter {
 
 impl VideoWriter {
     pub(crate) fn create(program: &OsStr, output: &Path, crf: u8, fps: u8) -> Result<Self> {
-        let mut cmd = base(program);
+        // The file exists before FFmpeg starts, so that FFmpeg can be
+        // allowed to write this one file and nothing else.
+        std::fs::File::create(output)
+            .with_context(|| format!("cannot create {}", output.display()))?;
+        let mut cmd = base(program, &Grant::Write(output))?;
         cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-video_size", SIZE])
             .args(["-framerate", &fps.to_string(), "-i", "pipe:0", "-an"])
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string()])
@@ -97,7 +103,7 @@ const COMPLAINT_LIMIT: u64 = 4096;
 
 impl VideoReader {
     pub(crate) fn open(program: &OsStr, input: &Path) -> Result<Self> {
-        let mut cmd = base(program);
+        let mut cmd = base(program, &Grant::Read(input))?;
         cmd.args(["-nostdin", "-protocol_whitelist", "file,pipe"])
             .args(["-format_whitelist", FORMATS, "-codec_whitelist", CODECS])
             .arg("-i")

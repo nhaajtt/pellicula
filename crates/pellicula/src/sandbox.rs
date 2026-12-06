@@ -1,0 +1,231 @@
+//! Confining `FFmpeg` with what the operating system offers.
+//!
+//! `FFmpeg` parses untrusted video. Restricted to a few formats it is still
+//! a large parser, so where possible it also runs without access to the
+//! user's files or the network:
+//!
+//! - Linux: Landlock. The program may read system directories and the one
+//!   video it is given, write the one file it is asked to create, and (from
+//!   Linux 6.7) open no TCP connections.
+//! - macOS: `sandbox-exec`, denying network use, all writes but the one
+//!   output file, and reading file contents under `/Users` except the input.
+//! - Elsewhere there is no confinement.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+use anyhow::bail;
+use clap::ValueEnum;
+
+/// Whether to confine `FFmpeg`.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Mode {
+    /// Confine where the system supports it.
+    Auto,
+    /// Fail rather than run unconfined.
+    Require,
+    /// Do not confine.
+    Off,
+}
+
+static MODE: OnceLock<Mode> = OnceLock::new();
+
+/// Choose the mode for this run. Only the first call counts.
+pub(crate) fn set_mode(mode: Mode) {
+    let _ = MODE.set(mode);
+}
+
+fn mode() -> Mode {
+    MODE.get().copied().unwrap_or(Mode::Auto)
+}
+
+/// The one file a confined program may use besides its pipes.
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) enum Grant<'a> {
+    /// An existing file to read.
+    Read(&'a Path),
+    /// An existing file to overwrite and read back.
+    Write(&'a Path),
+}
+
+/// A command that runs `program`, confined according to the current mode.
+pub(crate) fn command(program: &OsStr, grant: &Grant<'_>) -> Result<Command> {
+    match mode() {
+        Mode::Off => Ok(Command::new(program)),
+        mode => confined(program, grant, mode == Mode::Require),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn confined(program: &OsStr, grant: &Grant<'_>, require: bool) -> Result<Command> {
+    // The rules are applied by this same program, started again, just
+    // before it turns into `program`.
+    let me = std::env::current_exe().context("cannot find this program to confine FFmpeg")?;
+    let mut cmd = Command::new(me);
+    cmd.arg("sandbox-exec");
+    if require {
+        cmd.arg("--require");
+    }
+    match grant {
+        Grant::Read(path) => cmd.arg("--read").arg(path),
+        Grant::Write(path) => cmd.arg("--write").arg(path),
+    };
+    cmd.arg("--").arg(program);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn confined(program: &OsStr, grant: &Grant<'_>, require: bool) -> Result<Command> {
+    const TOOL: &str = "/usr/bin/sandbox-exec";
+    if !Path::new(TOOL).is_file() {
+        anyhow::ensure!(!require, "{TOOL} is missing, so FFmpeg cannot be confined");
+        return Ok(Command::new(program));
+    }
+    let quoted = |path: &Path| -> Result<String> {
+        let real = std::fs::canonicalize(path)
+            .with_context(|| format!("cannot find {}", path.display()))?;
+        let text = real.to_str().context("path is not valid Unicode")?;
+        Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+    };
+    let mut profile = String::from(
+        "(version 1)(allow default)(deny network*)\
+         (deny file-write*)(allow file-write* (literal \"/dev/null\"))\
+         (deny file-read-data (subpath \"/Users\"))",
+    );
+    let rule = match grant {
+        Grant::Read(path) => format!("(allow file-read-data (literal {}))", quoted(path)?),
+        Grant::Write(path) => {
+            let path = quoted(path)?;
+            format!("(allow file-read-data (literal {path}))(allow file-write* (literal {path}))")
+        }
+    };
+    profile.push_str(&rule);
+    let mut cmd = Command::new(TOOL);
+    cmd.arg("-p").arg(profile).arg(program);
+    Ok(cmd)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn confined(program: &OsStr, _grant: &Grant<'_>, require: bool) -> Result<Command> {
+    if require {
+        bail!("this system offers no way to confine FFmpeg; run without --sandbox require");
+    }
+    Ok(Command::new(program))
+}
+
+/// Run `command` confined and exit with its status. This is what the hidden
+/// `sandbox-exec` subcommand does; on Linux it never returns on success.
+pub(crate) fn enter(
+    require: bool,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    command: &[OsString],
+) -> Result<std::process::ExitCode> {
+    enter_here(require, read, write, command)
+}
+
+#[cfg(target_os = "linux")]
+fn enter_here(
+    require: bool,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    command: &[OsString],
+) -> Result<std::process::ExitCode> {
+    use std::os::unix::process::CommandExt;
+
+    use landlock::{
+        ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus,
+        Scope, path_beneath_rules,
+    };
+
+    /// What any dynamically linked program needs to start and run.
+    const SYSTEM: [&str; 17] = [
+        "/usr",
+        "/lib",
+        "/lib32",
+        "/lib64",
+        "/bin",
+        "/sbin",
+        "/opt",
+        "/nix",
+        "/gnu",
+        "/snap",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/alternatives",
+        "/proc/self",
+        "/proc/cpuinfo",
+        "/sys/devices/system/cpu",
+    ];
+    const DEVICES: [&str; 4] = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"];
+
+    let (program, args) = command.split_first().context("no program to run")?;
+    let program = locate(program);
+    let mut places: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
+    places.extend(program.parent().map(Path::to_owned));
+    places
+        .extend(std::fs::canonicalize(&program).ok().and_then(|p| p.parent().map(Path::to_owned)));
+
+    let abi = ABI::V6;
+    let file = AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::Truncate;
+    let status = Ruleset::default()
+        .handle_access(AccessFs::from_all(abi))?
+        .handle_access(AccessNet::from_all(abi))?
+        .scope(Scope::from_all(abi))?
+        .create()?
+        .add_rules(path_beneath_rules(&places, AccessFs::from_read(abi)))?
+        .add_rules(path_beneath_rules(DEVICES, AccessFs::ReadFile | AccessFs::WriteFile))?
+        .add_rules(path_beneath_rules(read, AccessFs::ReadFile))?
+        .add_rules(path_beneath_rules(write, file))?
+        .restrict_self()
+        .context("cannot apply Landlock rules")?;
+    anyhow::ensure!(
+        !require || status.ruleset != RulesetStatus::NotEnforced,
+        "this kernel does not support Landlock, so FFmpeg cannot be confined"
+    );
+    let error = Command::new(&program).args(args).exec();
+    Err(error).with_context(|| format!("cannot run {}", program.display()))
+}
+
+/// Find a program the way a shell would, to know which directory it needs.
+#[cfg(target_os = "linux")]
+fn locate(program: &OsStr) -> PathBuf {
+    let direct = PathBuf::from(program);
+    if direct.components().count() > 1 {
+        return direct;
+    }
+    std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path).map(|dir| dir.join(program)).find(|p| p.is_file())
+        })
+        .unwrap_or(direct)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn enter_here(
+    require: bool,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    command: &[OsString],
+) -> Result<std::process::ExitCode> {
+    use anyhow::Context as _;
+    let (program, args) = command.split_first().context("no program to run")?;
+    let grant = match (read.first(), write.first()) {
+        (_, Some(path)) => Grant::Write(path),
+        (Some(path), None) => Grant::Read(path),
+        (None, None) => anyhow::bail!("name a file with --read or --write"),
+    };
+    let status = confined(program, &grant, require)?.args(args).status()?;
+    Ok(if status.success() {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
+}
