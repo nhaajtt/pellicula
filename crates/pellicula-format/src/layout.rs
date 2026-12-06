@@ -30,6 +30,9 @@ pub const CODEWORD_DATA: usize = CODEWORD - BODY_PARITY;
 /// Bytes of checksum at the end of the frame payload.
 pub const PAYLOAD_CRC: usize = 4;
 
+// The encoded header must fit in one band.
+const _: () = assert!(crate::header::ENCODED_LEN * 8 <= HEADER_COLS * HEADER_ROWS);
+
 /// Geometry of the body for one profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Layout {
@@ -114,10 +117,5 @@ mod tests {
         for p in [0, 1, 2, 3, 5, 7, 9, 32, 255] {
             assert_eq!(Layout::from_profile(p), None);
         }
-    }
-
-    #[test]
-    fn header_fits_its_band() {
-        assert!(crate::header::ENCODED_LEN * 8 <= HEADER_COLS * HEADER_ROWS);
     }
 }

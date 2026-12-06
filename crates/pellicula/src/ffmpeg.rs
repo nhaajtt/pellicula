@@ -37,7 +37,10 @@ fn base(program: &OsStr) -> Command {
 
 fn spawn(mut cmd: Command, program: &OsStr) -> Result<Child> {
     cmd.spawn().with_context(|| {
-        format!("cannot run {}; install FFmpeg or pass --ffmpeg <path>", Path::new(program).display())
+        format!(
+            "cannot run {}; install FFmpeg or pass --ffmpeg <path>",
+            Path::new(program).display()
+        )
     })
 }
 
