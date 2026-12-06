@@ -26,6 +26,23 @@ fn pellicula(args: &[&str], dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pellicula")).args(args).current_dir(dir).output().unwrap()
 }
 
+fn ok(args: &[&str], dir: &Path) -> String {
+    let out = pellicula(args, dir);
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Run a command that must fail; return what it said.
+fn fails(args: &[&str], dir: &Path) -> String {
+    let out = pellicula(args, dir);
+    assert!(!out.status.success(), "{args:?} was accepted");
+    stderr(&out)
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
 fn ffmpeg(args: &[&str], dir: &Path) {
     let status = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y"])
@@ -67,17 +84,17 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 const SMALL_GROUPS: [&str; 4] = ["--group-data", "20", "--group-parity", "6"];
+const FAST: [&str; 6] = ["--hold", "1", "--group-data", "20", "--group-parity", "6"];
 
 /// Create `name` as a key file in `dir` and return its public key.
 fn keygen(dir: &Path, name: &str) -> String {
-    let out = pellicula(&["keygen", name], dir);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let text = String::from_utf8(out.stdout).unwrap();
-    text.trim().strip_prefix("public key: ").unwrap().to_owned()
+    ok(&["keygen", name], dir).trim().strip_prefix("public key: ").unwrap().to_owned()
 }
 
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
+/// Nothing called `name` or `name.partial` may be left behind.
+fn assert_absent(dir: &Path, name: &str) {
+    assert!(!dir.join(name).exists(), "{name} was created");
+    assert!(!dir.join(format!("{name}.partial")).exists(), "{name}.partial was left behind");
 }
 
 /// Draw `bytes` as a video without going through the program, so that tests
@@ -106,6 +123,24 @@ fn video_of(bytes: &[u8], dir: &Path, name: &str) {
     assert!(child.wait().unwrap().success());
 }
 
+/// An archive holding one file, written by hand.
+fn archive_of(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut out = b"PLAR\x01\x02".to_vec();
+    out.extend((name.len() as u16).to_be_bytes());
+    out.extend(name.as_bytes());
+    out.extend((data.len() as u64).to_be_bytes());
+    out.extend(data);
+    out.push(0);
+    out
+}
+
+fn compress(plain: &[u8]) -> Vec<u8> {
+    let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    encoder.write_all(plain).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// Encrypt with the age library itself, not with the program.
 fn seal(plain: &[u8], public: &str) -> Vec<u8> {
     let recipient: age::x25519::Recipient = public.parse().unwrap();
     let recipients: [&dyn age::Recipient; 1] = [&recipient];
@@ -118,25 +153,27 @@ fn seal(plain: &[u8], public: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_file_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
+fn a_directory_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
     if !have_ffmpeg() {
         return;
     }
     let scratch = Scratch::new("transcode");
     let dir = &scratch.0;
-    let data = noise(150_000);
-    fs::write(dir.join("in.bin"), &data).unwrap();
-
+    let data = noise(120_000);
+    fs::create_dir_all(dir.join("album/2026")).unwrap();
+    fs::write(dir.join("album/2026/photo.raw"), &data).unwrap();
+    fs::write(dir.join("album/notes.txt"), "line\n".repeat(2000)).unwrap();
     let public = keygen(dir, "key.txt");
-    let out = pellicula(
-        &[&["encode", "in.bin", "a.mp4", "-r", &public][..], &SMALL_GROUPS].concat(),
-        dir,
-    );
-    assert!(out.status.success(), "{}", stderr(&out));
 
-    // Straight back.
-    assert!(pellicula(&["decode", "a.mp4", "direct.bin", "-i", "key.txt"], dir).status.success());
-    assert_eq!(fs::read(dir.join("direct.bin")).unwrap(), data);
+    let said = ok(&[&["encode", "album", "a.mp4", "-r", &public][..], &SMALL_GROUPS].concat(), dir);
+    assert!(said.starts_with("2 files, 130000 bytes"), "{said}");
+
+    let check = |video: &str, out: &str| {
+        ok(&["decode", video, out, "-i", "key.txt"], dir);
+        assert_eq!(fs::read(dir.join(out).join("album/2026/photo.raw")).unwrap(), data);
+        assert_eq!(fs::read(dir.join(out).join("album/notes.txt")).unwrap().len(), 10_000);
+    };
+    check("a.mp4", "direct");
 
     // What a host does: a much lower bitrate...
     ffmpeg(
@@ -146,22 +183,17 @@ fn a_file_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
         ],
         dir,
     );
-    assert!(
-        fs::metadata(dir.join("low.mp4")).unwrap().len()
-            < fs::metadata(dir.join("a.mp4")).unwrap().len()
-    );
-    let out = pellicula(&["decode", "low.mp4", "low.bin", "-i", "key.txt"], dir);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(fs::read(dir.join("low.bin")).unwrap(), data);
+    let size = |name: &str| fs::metadata(dir.join(name)).unwrap().len();
+    assert!(size("low.mp4") < size("a.mp4"));
+    assert!(ok(&["verify", "low.mp4"], dir).ends_with("ok\n"));
+    check("low.mp4", "low");
 
     // ...and a smaller picture in another container.
     ffmpeg(
         &["-i", "a.mp4", "-vf", "scale=-2:720", "-c:v", "libx264", "-b:v", "3000k", "small.mkv"],
         dir,
     );
-    let out = pellicula(&["decode", "small.mkv", "small.bin", "-i", "key.txt"], dir);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(fs::read(dir.join("small.bin")).unwrap(), data);
+    check("small.mkv", "small");
 }
 
 #[test]
@@ -173,36 +205,44 @@ fn failures_leave_no_output_and_existing_files_are_kept() {
     let dir = &scratch.0;
     fs::write(dir.join("in.bin"), noise(60_000)).unwrap();
     let public = keygen(dir, "key.txt");
-    let encode =
-        [&["encode", "in.bin", "a.mp4", "--hold", "1", "-r", &public][..], &SMALL_GROUPS].concat();
-    assert!(pellicula(&encode, dir).status.success());
+    let encode = [&["encode", "in.bin", "a.mp4", "-r", &public][..], &FAST].concat();
+    ok(&encode, dir);
 
-    // Refuses to overwrite without --force, and says so.
-    let again = pellicula(&encode, dir);
-    assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("--force"));
-    assert!(pellicula(&[&encode[..], &["--force"]].concat(), dir).status.success());
+    // Refuses to overwrite a video without --force, and says so.
+    assert!(fails(&encode, dir).contains("--force"));
+    ok(&[&encode[..], &["--force"]].concat(), dir);
 
-    // A video cut short, here inside its only group: an error that says
-    // what is missing, and nothing at the output path.
+    // Never extracts into something that exists.
+    fs::create_dir(dir.join("taken")).unwrap();
+    assert!(fails(&["decode", "a.mp4", "taken", "-i", "key.txt"], dir).contains("already exists"));
+    assert!(fs::read_dir(dir.join("taken")).unwrap().next().is_none());
+
+    // The size limit is enforced.
+    assert!(
+        fails(&["decode", "a.mp4", "big", "-i", "key.txt", "--max-size", "0"], dir)
+            .contains("size limit")
+    );
+    assert_absent(dir, "big");
+
+    // A video cut short, here inside its only group.
     ffmpeg(&["-i", "a.mp4", "-frames:v", "10", "-c:v", "libx264", "-crf", "12", "cut.mp4"], dir);
-    let out = pellicula(&["decode", "cut.mp4", "cut.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("is lost"));
-    assert!(!dir.join("cut.bin").exists());
-    assert!(!dir.join("cut.bin.partial").exists());
+    assert!(fails(&["decode", "cut.mp4", "cut", "-i", "key.txt"], dir).contains("is lost"));
+    assert_absent(dir, "cut");
+    assert!(fails(&["verify", "cut.mp4"], dir).contains("is lost"));
 
     // A video with no data in it.
     ffmpeg(&["-f", "lavfi", "-i", "testsrc=s=1280x720:d=1", "-c:v", "libx264", "plain.mp4"], dir);
-    let out = pellicula(&["decode", "plain.mp4", "plain.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no pellicula data"));
-    assert!(!dir.join("plain.bin").exists());
+    assert!(
+        fails(&["decode", "plain.mp4", "plain", "-i", "key.txt"], dir)
+            .contains("no pellicula data")
+    );
+    assert_absent(dir, "plain");
 
-    // Something that is not a video at all.
-    let out = pellicula(&["decode", "in.bin", "junk.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success());
-    assert!(!dir.join("junk.bin").exists());
+    // Something that is not a video at all, and an input that does not exist.
+    fails(&["decode", "in.bin", "junk", "-i", "key.txt"], dir);
+    assert_absent(dir, "junk");
+    fails(&[&["encode", "missing", "m.mp4", "-r", &public][..], &FAST].concat(), dir);
+    assert_absent(dir, "m.mp4");
 
     // Invalid options are rejected before any work.
     for bad in [
@@ -210,10 +250,8 @@ fn failures_leave_no_output_and_existing_files_are_kept() {
         &["--group-data", "0"],
         &["--group-data", "250", "--group-parity", "10"],
     ] {
-        let out =
-            pellicula(&[&["encode", "in.bin", "x.mp4", "-r", &public][..], bad].concat(), dir);
-        assert!(!out.status.success(), "{bad:?} was accepted");
-        assert!(!dir.join("x.mp4").exists());
+        fails(&[&["encode", "in.bin", "x.mp4", "-r", &public][..], bad].concat(), dir);
+        assert_absent(dir, "x.mp4");
     }
 }
 
@@ -230,10 +268,8 @@ fn only_the_right_key_or_passphrase_opens_a_video() {
     let friend = keygen(dir, "friend.txt");
     keygen(dir, "stranger.txt");
 
-    // A key file is never replaced, and is not world-readable where that can be set.
-    let again = pellicula(&["keygen", "ours.txt"], dir);
-    assert!(!again.status.success());
-    assert!(stderr(&again).contains("never overwritten"));
+    // A key file is never replaced, and is private where that can be set.
+    assert!(fails(&["keygen", "ours.txt"], dir).contains("never overwritten"));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -242,47 +278,36 @@ fn only_the_right_key_or_passphrase_opens_a_video() {
     }
 
     // Encoding without saying who may read it is refused.
-    let out = pellicula(&["encode", "in.bin", "open.mp4"], dir);
-    assert!(!out.status.success());
-    assert!(!dir.join("open.mp4").exists());
+    fails(&["encode", "in.bin", "open.mp4"], dir);
+    assert_absent(dir, "open.mp4");
 
-    let fast = ["--hold", "1", "--group-data", "20", "--group-parity", "6"];
-    let out = pellicula(
-        &[&["encode", "in.bin", "two.mp4", "-r", &ours, "-r", &friend][..], &fast].concat(),
-        dir,
-    );
-    assert!(out.status.success(), "{}", stderr(&out));
-
+    ok(&[&["encode", "in.bin", "two.mp4", "-r", &ours, "-r", &friend][..], &FAST].concat(), dir);
     for key in ["ours.txt", "friend.txt"] {
-        let name = format!("{key}.bin");
-        let out = pellicula(&["decode", "two.mp4", &name, "-i", key], dir);
-        assert!(out.status.success(), "{}", stderr(&out));
-        assert_eq!(fs::read(dir.join(&name)).unwrap(), data);
+        let out = format!("by-{key}");
+        ok(&["decode", "two.mp4", &out, "-i", key], dir);
+        assert_eq!(fs::read(dir.join(&out).join("in.bin")).unwrap(), data);
     }
-    let out = pellicula(&["decode", "two.mp4", "stolen.bin", "-i", "stranger.txt"], dir);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("cannot decrypt"), "{}", stderr(&out));
-    assert!(!dir.join("stolen.bin").exists());
-    assert!(!dir.join("stolen.bin.partial").exists());
+    let said = fails(&["decode", "two.mp4", "stolen", "-i", "stranger.txt"], dir);
+    assert!(said.contains("cannot decrypt"), "{said}");
+    assert_absent(dir, "stolen");
+    // Checking needs no key at all.
+    assert!(ok(&["verify", "two.mp4"], dir).contains("groups of 20 data + 6 parity"));
 
     // Passphrases, from a file.
     fs::write(dir.join("pass.txt"), "correct horse battery staple\n").unwrap();
     fs::write(dir.join("wrong.txt"), "incorrect horse\n").unwrap();
-    let out = pellicula(
-        &[&["encode", "in.bin", "pass.mp4", "--passphrase-file", "pass.txt"][..], &fast].concat(),
+    ok(
+        &[&["encode", "in.bin", "pass.mp4", "--passphrase-file", "pass.txt"][..], &FAST].concat(),
         dir,
     );
-    assert!(out.status.success(), "{}", stderr(&out));
-    let out = pellicula(&["decode", "pass.mp4", "pass.bin", "--passphrase-file", "pass.txt"], dir);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(fs::read(dir.join("pass.bin")).unwrap(), data);
-    let out = pellicula(&["decode", "pass.mp4", "no.bin", "--passphrase-file", "wrong.txt"], dir);
-    assert!(!out.status.success());
-    assert!(!dir.join("no.bin").exists());
+    ok(&["decode", "pass.mp4", "pass", "--passphrase-file", "pass.txt"], dir);
+    assert_eq!(fs::read(dir.join("pass/in.bin")).unwrap(), data);
+    fails(&["decode", "pass.mp4", "no", "--passphrase-file", "wrong.txt"], dir);
+    assert_absent(dir, "no");
     // With no terminal attached, asking for a passphrase fails instead of hanging.
-    let out = pellicula(&["decode", "pass.mp4", "no.bin", "--passphrase"], dir);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("--passphrase-file"));
+    assert!(
+        fails(&["decode", "pass.mp4", "no", "--passphrase"], dir).contains("--passphrase-file")
+    );
 }
 
 #[test]
@@ -294,36 +319,49 @@ fn a_modified_or_shortened_stream_is_rejected_and_writes_nothing() {
     let dir = &scratch.0;
     let data = noise(200_000);
     let public = keygen(dir, "key.txt");
-    let sealed = seal(&data, &public);
+    let sealed = seal(&compress(&archive_of("secret.bin", &data)), &public);
+    let damaged = "damaged or was modified";
 
-    // A stream made by the age library itself opens: the stored format is plain age.
+    // A stream made by the age and LZ4 libraries themselves opens: the
+    // stored format is exactly what the documentation says.
     video_of(&sealed, dir, "good.mp4");
-    let out = pellicula(&["decode", "good.mp4", "good.bin", "-i", "key.txt"], dir);
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(fs::read(dir.join("good.bin")).unwrap(), data);
+    ok(&["decode", "good.mp4", "good", "-i", "key.txt"], dir);
+    assert_eq!(fs::read(dir.join("good/secret.bin")).unwrap(), data);
 
     // One flipped bit deep in the stream, in frames that are otherwise perfect.
     let mut flipped = sealed.clone();
     flipped[150_000] ^= 0x01;
     video_of(&flipped, dir, "flipped.mp4");
-    let out = pellicula(&["decode", "flipped.mp4", "flipped.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success());
-    assert!(stderr(&out).contains("damaged or was modified"), "{}", stderr(&out));
-    assert!(!dir.join("flipped.bin").exists());
-    assert!(!dir.join("flipped.bin.partial").exists());
+    let said = fails(&["decode", "flipped.mp4", "flipped", "-i", "key.txt"], dir);
+    assert!(said.contains(damaged), "{said}");
+    assert_absent(dir, "flipped");
+    // The video itself is intact, which is all `verify` can know without a key.
+    ok(&["verify", "flipped.mp4"], dir);
 
     // The end cut off exactly at a chunk boundary, so every remaining chunk is genuine.
-    let header = sealed.len() - (data.len() + data.len().div_ceil(65536) * 16);
-    let cut = &sealed[..header + 65536 + 16];
-    video_of(cut, dir, "cut.mp4");
-    let out = pellicula(&["decode", "cut.mp4", "cut.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success(), "a truncated stream was accepted");
-    assert!(stderr(&out).contains("damaged or was modified"), "{}", stderr(&out));
-    assert!(!dir.join("cut.bin").exists());
+    video_of(&sealed[..sealed.len() - sealed.len() % (65536 + 16) - 65552], dir, "cut.mp4");
+    let said = fails(&["decode", "cut.mp4", "cut", "-i", "key.txt"], dir);
+    assert!(said.contains(damaged), "{said}");
+    assert_absent(dir, "cut");
+
+    // Genuine encryption around a hostile archive: a path that climbs out.
+    let hostile = seal(&compress(&archive_of("../escaped.bin", b"x")), &public);
+    video_of(&hostile, dir, "hostile.mp4");
+    let said = fails(&["decode", "hostile.mp4", "hostile", "-i", "key.txt"], dir);
+    assert!(said.contains("unsafe name"), "{said}");
+    assert_absent(dir, "hostile");
+    assert!(!dir.join("escaped.bin").exists());
+
+    // Genuine encryption, valid archive, then extra bytes.
+    let mut padded = archive_of("a.bin", b"x");
+    padded.extend(b"trailing");
+    video_of(&seal(&compress(&padded), &public), dir, "padded.mp4");
+    let said = fails(&["decode", "padded.mp4", "padded", "-i", "key.txt"], dir);
+    assert!(said.contains(damaged), "{said}");
+    assert_absent(dir, "padded");
 
     // Bytes that are not an age stream at all.
     video_of(&noise(50_000), dir, "noise.mp4");
-    let out = pellicula(&["decode", "noise.mp4", "noise.bin", "-i", "key.txt"], dir);
-    assert!(!out.status.success());
-    assert!(!dir.join("noise.bin").exists());
+    fails(&["decode", "noise.mp4", "noise", "-i", "key.txt"], dir);
+    assert_absent(dir, "noise");
 }

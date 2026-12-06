@@ -255,6 +255,12 @@ pub struct DecodeStats {
     pub worst_group_missing: u32,
     /// Bytes written.
     pub bytes: u64,
+    /// Body cell edge in pixels, 0 until a stream is found.
+    pub cell: u8,
+    /// Data frames per group.
+    pub group_data: u8,
+    /// Parity frames per group.
+    pub group_parity: u8,
 }
 
 struct Locked {
@@ -367,6 +373,9 @@ impl<W: Write> StreamDecoder<W> {
                 && l.group_parity == header.group_parity;
         }
         let Some(layout) = Layout::from_profile(header.profile) else { return false };
+        self.stats.cell = header.profile;
+        self.stats.group_data = header.group_data;
+        self.stats.group_parity = header.group_parity;
         self.locked = Some(Locked {
             layout,
             stream_id: header.stream_id,

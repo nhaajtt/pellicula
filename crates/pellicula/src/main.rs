@@ -6,15 +6,17 @@ mod pipe;
 mod source;
 
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::{Parser, Subcommand};
-use pellicula_codec::{EncodeParams, Layout, StreamEncoder};
+use lz4_flex::frame::{FrameDecoder, FrameEncoder};
+use pellicula_archive::{ArchiveError, Summary};
+use pellicula_codec::{DecodeStats, EncodeParams, Layout, StreamEncoder};
 
 use crate::ffmpeg::{FPS, VideoWriter};
 use crate::keys::{OpenArgs, SealArgs};
@@ -38,9 +40,9 @@ enum Command {
         /// Key file to create. Keep it safe: it decrypts your videos.
         output: PathBuf,
     },
-    /// Encrypt a file and turn it into a video.
+    /// Encrypt a file or directory and turn it into a video.
     Encode {
-        /// File to store.
+        /// File or directory to store.
         input: PathBuf,
         /// Video to write (MP4).
         output: PathBuf,
@@ -67,17 +69,23 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Recover and decrypt the file stored in a video.
+    /// Recover and decrypt what a video stores, into a new directory.
     Decode {
         /// Video to read.
         input: PathBuf,
-        /// File to write.
+        /// Directory to create. It must not exist.
         output: PathBuf,
         #[command(flatten)]
         open: OpenArgs,
-        /// Replace the output if it exists.
-        #[arg(long)]
-        force: bool,
+        /// Refuse to extract more than this many megabytes.
+        #[arg(long, value_name = "MB")]
+        max_size: Option<u64>,
+    },
+    /// Check that a video can still be decoded and how much damage it has.
+    /// Needs no key; run it on what a host gives back before trusting it.
+    Verify {
+        /// Video to check.
+        input: PathBuf,
     },
 }
 
@@ -121,38 +129,54 @@ fn run(cli: Cli) -> Result<()> {
                 usize::from(group_data) + usize::from(group_parity) <= 255,
                 "a group can have at most 255 frames in total"
             );
+            ensure!(
+                force || !output.exists(),
+                "{} exists; pass --force to replace it",
+                output.display()
+            );
             let layout = Layout::from_profile(cell).context("unsupported cell size")?;
             let mut stream_id = [0u8; 8];
             getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
             let params = EncodeParams { layout, group_data, group_parity, stream_id };
             let encryptor = seal.encryptor()?;
-            into_place(&output, force, |partial| {
+            into_place(&output, |partial| {
                 encode(&cli.ffmpeg, &input, partial, encryptor, params, hold, crf)
             })
         }
-        Command::Decode { input, output, open, force } => {
+        Command::Decode { input, output, open, max_size } => {
+            ensure!(!output.exists(), "{} already exists", output.display());
             let identities = open.identities()?;
-            into_place(&output, force, |partial| decode(&cli.ffmpeg, &input, partial, &identities))
+            let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
+            into_place(&output, |partial| decode(&cli.ffmpeg, &input, partial, &identities, limit))
         }
+        Command::Verify { input } => verify(&cli.ffmpeg, &input),
     }
 }
 
 /// Run `work` against a temporary neighbour of `output` and move it into
-/// place only on success, so a failed run never leaves a half-written file
-/// under the final name.
-fn into_place(output: &Path, force: bool, work: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    ensure!(force || !output.exists(), "{} exists; pass --force to replace it", output.display());
-    let mut name = output.file_name().context("output has no file name")?.to_os_string();
+/// place only on success, so a failed run never leaves partial results under
+/// the final name.
+fn into_place(output: &Path, work: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let mut name = output.file_name().context("output has no name")?.to_os_string();
     name.push(".partial");
     let partial = output.with_file_name(name);
+    remove(&partial);
     let result = work(&partial).and_then(|()| {
         fs::rename(&partial, output).with_context(|| format!("cannot write {}", output.display()))
     });
     if result.is_err() {
-        // Best effort: the original error is the one worth reporting.
-        let _ = fs::remove_file(&partial);
+        remove(&partial);
     }
     result
+}
+
+/// Best-effort removal of a file or directory tree.
+fn remove(path: &Path) {
+    let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+}
+
+fn has_io_kind(error: &anyhow::Error, kind: io::ErrorKind) -> bool {
+    error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == kind))
 }
 
 fn encode(
@@ -164,17 +188,19 @@ fn encode(
     hold: u8,
     crf: u8,
 ) -> Result<()> {
-    let file = File::open(input).with_context(|| format!("cannot open {}", input.display()))?;
+    ensure!(input.exists(), "{} does not exist", input.display());
     let (sealed_out, sealed_in) = pipe::pipe();
 
-    // One thread encrypts, this one draws frames; the pipe between them
-    // keeps memory use flat and fails loudly if either side stops early.
+    // One thread packs, compresses and encrypts; this one draws frames. The
+    // pipe between them keeps memory use flat and fails loudly if either
+    // side stops early.
     let (drawn, sealed) = thread::scope(|scope| {
-        let sealing = scope.spawn(move || -> Result<()> {
-            let mut writer = encryptor.wrap_output(sealed_out)?;
-            io::copy(&mut BufReader::new(file), &mut writer)?;
-            writer.finish()?.close();
-            Ok(())
+        let sealing = scope.spawn(move || -> Result<Summary> {
+            let sealed = encryptor.wrap_output(sealed_out)?;
+            let mut packed = FrameEncoder::new(sealed);
+            let summary = pellicula_archive::pack(input, &mut packed)?;
+            packed.finish()?.finish()?.close();
+            Ok(summary)
         });
         let drawn = (|| -> Result<u64> {
             let mut encoder = StreamEncoder::new(sealed_in, params)?;
@@ -189,22 +215,27 @@ fn encode(
             video.finish()?;
             Ok(frames)
         })();
-        let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the encryption thread died")));
+        let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the packing thread died")));
         (drawn, sealed)
     });
 
-    // When drawing fails first, the encryption side only sees a closed pipe;
-    // report the cause, not the symptom.
-    let pipe_closed = |e: &anyhow::Error| {
-        e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    // Each side sees the other's failure as a broken pipe; report the cause.
+    let (frames, summary) = match (drawn, sealed) {
+        (Ok(frames), Ok(summary)) => (frames, summary),
+        (Err(drawing), Ok(_)) => return Err(drawing),
+        (Err(drawing), Err(_)) if !has_io_kind(&drawing, pipe::ABORTED) => return Err(drawing),
+        (_, Err(sealing)) => return Err(sealing.context("cannot pack the input")),
     };
-    let frames = match (drawn, sealed) {
-        (Err(drawing), Err(sealing)) if pipe_closed(&sealing) => return Err(drawing),
-        (_, Err(sealing)) => return Err(sealing.context("cannot encrypt the input")),
-        (drawn, Ok(())) => drawn?,
-    };
+    for path in &summary.skipped {
+        writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
+    }
     let seconds = frames * u64::from(hold) / u64::from(FPS);
-    writeln!(io::stdout(), "{frames} data frames, {seconds} s of video")?;
+    writeln!(
+        io::stdout(),
+        "{} files, {} bytes -> {frames} data frames, {seconds} s of video",
+        summary.files,
+        summary.bytes
+    )?;
     Ok(())
 }
 
@@ -213,35 +244,79 @@ fn decode(
     input: &Path,
     output: &Path,
     identities: &[Box<dyn age::Identity>],
+    limit: u64,
 ) -> Result<()> {
     ensure!(input.is_file(), "{} is not a file", input.display());
     let mut source = VideoSource::open(ffmpeg, input)?;
     let decryptor =
         age::Decryptor::new(&mut source).map_err(|e| unwrap_io(e, "not decryptable"))?;
-    let mut plain = decryptor
+    let plain = decryptor
         .decrypt(identities.iter().map(|identity| &**identity))
         .map_err(|e| unwrap_io(e, "cannot decrypt"))?;
 
-    let file =
-        File::create(output).with_context(|| format!("cannot create {}", output.display()))?;
-    let mut out = BufWriter::new(file);
-    // Every chunk is authenticated before it is handed over; the last one
-    // also proves that nothing was cut off.
-    let bytes = io::copy(&mut plain, &mut out).context("the data is damaged or was modified")?;
-    drop(plain);
+    // Every chunk is authenticated before it reaches the unpacker; the last
+    // one also proves that nothing was cut off.
+    let mut unpacked = FrameDecoder::new(plain);
+    let summary = pellicula_archive::unpack(&mut unpacked, output, limit).map_err(|e| {
+        let stream_fault = matches!(&e, ArchiveError::Malformed(_))
+            || matches!(&e, ArchiveError::Io { what, .. } if what == "cannot read the archive");
+        let error = anyhow::Error::new(e);
+        if stream_fault { error.context("the data is damaged or was modified") } else { error }
+    })?;
+    drop(unpacked);
     let stats = source.finish()?;
-    out.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
 
+    report_damage(&stats)?;
+    writeln!(
+        io::stdout(),
+        "{} files, {} bytes recovered from {} video frames",
+        summary.files,
+        summary.bytes,
+        stats.video_frames
+    )?;
+    Ok(())
+}
+
+fn verify(ffmpeg: &OsString, input: &Path) -> Result<()> {
+    ensure!(input.is_file(), "{} is not a file", input.display());
+    let mut source = VideoSource::open(ffmpeg, input)?;
+    let bytes = io::copy(&mut source, &mut io::sink())?;
+    let stats = source.finish()?;
+    let parity = u32::from(stats.group_parity);
+    let mut out = io::stdout();
+    writeln!(out, "stream      complete, {bytes} encrypted bytes")?;
+    writeln!(
+        out,
+        "layout      {} px cells, groups of {} data + {parity} parity frames",
+        stats.cell, stats.group_data
+    )?;
+    writeln!(
+        out,
+        "frames      {} video, {} good, {} unreadable, {} rebuilt",
+        stats.video_frames,
+        stats.good_frames,
+        stats.bad_frames + stats.unreadable_headers,
+        stats.rebuilt_frames
+    )?;
+    writeln!(out, "worst group missing {} of the {parity} it can lose", stats.worst_group_missing)?;
+    if stats.worst_group_missing * 2 > parity {
+        bail!("decodable, but more than half of the protection is used up; keep another copy");
+    }
+    writeln!(out, "ok")?;
+    Ok(())
+}
+
+fn report_damage(stats: &DecodeStats) -> Result<()> {
     if stats.bad_frames + stats.rebuilt_frames > 0 {
         writeln!(
             io::stderr(),
-            "note: {} frames were unreadable, {} were rebuilt; worst group was missing {}",
+            "note: {} frames were unreadable, {} were rebuilt; worst group was missing {} of {}",
             stats.bad_frames,
             stats.rebuilt_frames,
             stats.worst_group_missing,
+            stats.group_parity,
         )?;
     }
-    writeln!(io::stdout(), "{bytes} bytes recovered from {} video frames", stats.video_frames)?;
     Ok(())
 }
 

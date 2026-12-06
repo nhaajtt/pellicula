@@ -1,0 +1,249 @@
+//! Round trips, and archives written by hand to attack the extractor.
+
+#![allow(clippy::unwrap_used, clippy::cast_possible_truncation, clippy::as_conversions)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pellicula_archive::{ArchiveError, check_component, pack, unpack};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("archive-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Every file below `root`, as (relative path with '/', contents), sorted.
+fn tree(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Option<Vec<u8>>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                out.push((name.clone(), None));
+                walk(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push((name, Some(fs::read(entry.path()).unwrap())));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, "", &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn a_directory_tree_round_trips() {
+    let scratch = Scratch::new("tree");
+    let src = scratch.0.join("photos");
+    fs::create_dir_all(src.join("2026/trip to Huế")).unwrap();
+    fs::create_dir_all(src.join("empty")).unwrap();
+    fs::write(src.join("readme.txt"), b"hello").unwrap();
+    fs::write(src.join("zero"), b"").unwrap();
+    fs::write(src.join("2026/trip to Huế/ảnh.raw"), vec![7u8; 300_000]).unwrap();
+
+    let mut archive = Vec::new();
+    let packed = pack(&src, &mut archive).unwrap();
+    assert_eq!((packed.files, packed.dirs, packed.bytes), (3, 4, 300_005));
+    assert_eq!(packed.skipped.len(), 0);
+
+    // Packing is deterministic.
+    let mut again = Vec::new();
+    pack(&src, &mut again).unwrap();
+    assert_eq!(archive, again);
+
+    let dest = scratch.0.join("out");
+    let unpacked = unpack(&archive[..], &dest, u64::MAX).unwrap();
+    assert_eq!((unpacked.files, unpacked.dirs, unpacked.bytes), (3, 4, 300_005));
+    assert_eq!(tree(&dest.join("photos")), tree(&src));
+}
+
+#[test]
+fn a_single_file_keeps_its_name() {
+    let scratch = Scratch::new("single");
+    fs::write(scratch.0.join("notes.md"), b"# notes").unwrap();
+    let mut archive = Vec::new();
+    pack(&scratch.0.join("notes.md"), &mut archive).unwrap();
+    let dest = scratch.0.join("out");
+    unpack(&archive[..], &dest, u64::MAX).unwrap();
+    assert_eq!(fs::read(dest.join("notes.md")).unwrap(), b"# notes");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_left_out_and_reported() {
+    let scratch = Scratch::new("links");
+    let src = scratch.0.join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("real"), b"x").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", src.join("link")).unwrap();
+    let mut archive = Vec::new();
+    let summary = pack(&src, &mut archive).unwrap();
+    assert_eq!(summary.files, 1);
+    assert_eq!(summary.skipped.len(), 1);
+    let dest = scratch.0.join("out");
+    unpack(&archive[..], &dest, u64::MAX).unwrap();
+    assert!(!dest.join("src/link").exists());
+}
+
+fn entry(tag: u8, path: &str, data: Option<&[u8]>) -> Vec<u8> {
+    let mut out = vec![tag];
+    out.extend((path.len() as u16).to_be_bytes());
+    out.extend(path.as_bytes());
+    if let Some(data) = data {
+        out.extend((data.len() as u64).to_be_bytes());
+        out.extend(data);
+    }
+    out
+}
+
+fn archive(entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"PLAR\x01".to_vec();
+    for e in entries {
+        out.extend(e);
+    }
+    out.push(0);
+    out
+}
+
+/// Unpack a hand-made archive; return the error and check nothing escaped.
+fn attack(name: &str, bytes: &[u8]) -> ArchiveError {
+    let scratch = Scratch::new(name);
+    let dest = scratch.0.join("out");
+    let error = unpack(bytes, &dest, 1 << 20).unwrap_err();
+    let outside: Vec<_> = fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n != "out")
+        .collect();
+    assert!(outside.is_empty(), "{name}: wrote outside the destination: {outside:?}");
+    error
+}
+
+#[test]
+fn paths_that_leave_the_destination_are_refused() {
+    for (i, path) in [
+        "../evil",
+        "..",
+        "a/../../evil",
+        "/etc/passwd",
+        "\\evil",
+        "a\\..\\evil",
+        "C:evil",
+        "C:/evil",
+        "a//b",
+        "a/./b",
+        "",
+        "a/",
+        "evil:stream",
+        "nul",
+        "NUL.txt",
+        "con",
+        "com1.log",
+        "LPT9",
+        "aux.h",
+        "trailing.",
+        "trailing ",
+        "bad\nname",
+        "what?",
+        "a*b",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let bytes = archive(&[entry(2, path, Some(b"x"))]);
+        let error = attack(&format!("path-{i}"), &bytes);
+        assert!(
+            matches!(error, ArchiveError::UnsafeName { .. } | ArchiveError::Malformed(_)),
+            "{path:?} gave {error}"
+        );
+    }
+}
+
+#[test]
+fn structural_tricks_are_refused() {
+    let dir = |p: &str| entry(1, p, None);
+    let file = |p: &str| entry(2, p, Some(b"data"));
+
+    // A file inside a directory the archive never created.
+    let e = attack("orphan", &archive(&[file("ghost/file")]));
+    assert!(matches!(e, ArchiveError::Malformed(_)), "{e}");
+    // A file used as a directory.
+    let e = attack("file-as-dir", &archive(&[file("a"), file("a/b")]));
+    assert!(matches!(e, ArchiveError::Malformed(_)), "{e}");
+    // The same name twice, and names that differ only by case.
+    let e = attack("twice", &archive(&[file("a"), file("a")]));
+    assert!(matches!(e, ArchiveError::Duplicate(_)), "{e}");
+    let e = attack("case", &archive(&[dir("Docs"), file("docs")]));
+    assert!(matches!(e, ArchiveError::Duplicate(_)), "{e}");
+    // Too deep.
+    let deep = vec!["d"; 65].join("/");
+    let e = attack("deep", &archive(&[dir(&deep)]));
+    assert!(matches!(e, ArchiveError::UnsafeName { .. }), "{e}");
+}
+
+#[test]
+fn damaged_and_oversized_archives_are_refused() {
+    let good = archive(&[entry(2, "a", Some(&[1; 100]))]);
+    assert!(matches!(attack("magic", b"PLAR\x02\x00"), ArchiveError::Malformed(_)));
+    assert!(matches!(attack("empty", b""), ArchiveError::Malformed(_)));
+    assert!(matches!(attack("tag", &archive(&[entry(9, "a", None)])), ArchiveError::Malformed(_)));
+    assert!(matches!(attack("no-end", &good[..good.len() - 1]), ArchiveError::Malformed(_)));
+    assert!(matches!(attack("short", &good[..good.len() - 50]), ArchiveError::Malformed(_)));
+    let mut trailing = good.clone();
+    trailing.push(0);
+    assert!(matches!(attack("trailing", &trailing), ArchiveError::Malformed(_)));
+    let mut non_utf8 = archive(&[entry(2, "ab", Some(b"x"))]);
+    non_utf8[8] = 0xFF;
+    assert!(matches!(attack("utf8", &non_utf8), ArchiveError::Malformed(_)));
+
+    // A size field far beyond the limit is refused before any byte is written.
+    let mut huge = b"PLAR\x01".to_vec();
+    huge.extend([2, 0, 1, b'a']);
+    huge.extend(u64::MAX.to_be_bytes());
+    assert!(matches!(attack("huge", &huge), ArchiveError::TooLarge));
+    // Many files that are each allowed but together are not.
+    let many: Vec<_> =
+        (0..12).map(|i| entry(2, &format!("f{i}"), Some(&vec![0; 100_000]))).collect();
+    assert!(matches!(attack("sum", &archive(&many)), ArchiveError::TooLarge));
+}
+
+#[test]
+fn an_existing_destination_is_never_touched() {
+    let scratch = Scratch::new("exists");
+    let dest = scratch.0.join("out");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("keep"), b"mine").unwrap();
+    let bytes = archive(&[entry(2, "keep", Some(b"theirs"))]);
+    assert!(matches!(unpack(&bytes[..], &dest, u64::MAX), Err(ArchiveError::DestinationExists(_))));
+    assert_eq!(fs::read(dest.join("keep")).unwrap(), b"mine");
+}
+
+#[test]
+fn component_rules() {
+    for ok in
+        ["a", "notes.md", ".hidden", "ảnh đẹp.jpg", "com10", "console", "nul0", "a.b.c", "COM"]
+    {
+        assert_eq!(check_component(ok), Ok(()), "{ok:?}");
+    }
+    for bad in [
+        "", ".", "..", "a/b", "a\\b", "a:b", "x\0y", "CON", "prn.txt", "Aux", "COM1", "lpt1.x",
+        "a.", "a ", "<", "\u{7f}",
+    ] {
+        assert!(check_component(bad).is_err(), "{bad:?}");
+    }
+    assert!(check_component(&"x".repeat(255)).is_ok());
+    assert!(check_component(&"x".repeat(256)).is_err());
+}

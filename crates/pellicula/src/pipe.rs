@@ -7,6 +7,9 @@
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
+/// Kind of the error a reader gets when the writer was dropped unfinished.
+pub(crate) const ABORTED: io::ErrorKind = io::ErrorKind::ConnectionAborted;
+
 /// Chunks buffered between the two ends.
 const DEPTH: usize = 16;
 
@@ -42,7 +45,7 @@ impl Drop for PipeWriter {
     fn drop(&mut self) {
         if !self.closed {
             // If the reader is gone too there is nobody left to tell.
-            let _ = self.tx.send(Err(io::Error::other("the data source stopped early")));
+            let _ = self.tx.send(Err(io::Error::new(ABORTED, "the data source stopped early")));
         }
     }
 }
