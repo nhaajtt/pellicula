@@ -94,3 +94,24 @@ jobs:
         with:
           tool: zizmor
       - run: zizmor --pedantic .github/workflows
+
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [header, frame_body, reed_solomon, archive]
+    env:
+      RUSTUP_TOOLCHAIN: nightly # libFuzzer needs the nightly compiler
+      FUZZ_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-fuzz
+      - run: cargo fuzz run "$FUZZ_TARGET" -- -max_total_time=60 -max_len=20000

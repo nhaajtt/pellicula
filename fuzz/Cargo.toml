@@ -1,0 +1,42 @@
+[package]
+name = "pellicula-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pellicula-archive = { path = "../crates/pellicula-archive" }
+pellicula-fec = { path = "../crates/pellicula-fec" }
+pellicula-format = { path = "../crates/pellicula-format" }
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame_body"
+path = "fuzz_targets/frame_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reed_solomon"
+path = "fuzz_targets/reed_solomon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
