@@ -13,8 +13,8 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 getrandom = "0.4.3"
 lz4_flex = "0.14.2"
-pellicula-archive = { version = "0.1.0", path = "../pellicula-archive" }
-pellicula-codec = { path = "../pellicula-codec", version = "0.1.0" }
+pellicula-archive = { version = "0.2.0", path = "../pellicula-archive" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.2.0" }
 rpassword = "7.5.5"
 
 [lints]
@@ -23,4 +23,4 @@ workspace = true
 [dev-dependencies]
 age = "0.12.1"
 lz4_flex = "0.14.2"
-pellicula-codec = { path = "../pellicula-codec", version = "0.1.0" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.2.0" }

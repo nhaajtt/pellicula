@@ -9,12 +9,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, bail};
 use pellicula_codec::FRAME_LEN;
-
-/// Frames per second of the videos we write.
-pub(crate) const FPS: u32 = 30;
 
 const SIZE: &str = "1920x1080";
 /// Containers the decoder may open: MP4/MOV and Matroska/WebM.
@@ -59,10 +57,10 @@ pub(crate) struct VideoWriter {
 }
 
 impl VideoWriter {
-    pub(crate) fn create(program: &OsStr, output: &Path, crf: u8) -> Result<Self> {
+    pub(crate) fn create(program: &OsStr, output: &Path, crf: u8, fps: u8) -> Result<Self> {
         let mut cmd = base(program);
         cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-video_size", SIZE])
-            .args(["-framerate", &FPS.to_string(), "-i", "pipe:0", "-an"])
+            .args(["-framerate", &fps.to_string(), "-i", "pipe:0", "-an"])
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string()])
             .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4"])
             .arg(file_url(output))
@@ -90,7 +88,12 @@ impl VideoWriter {
 pub(crate) struct VideoReader {
     child: Child,
     stdout: BufReader<ChildStdout>,
+    /// What `FFmpeg` wrote to its error stream, shown only if it fails.
+    complaints: Option<JoinHandle<String>>,
 }
+
+/// Most of the error stream worth keeping.
+const COMPLAINT_LIMIT: u64 = 4096;
 
 impl VideoReader {
     pub(crate) fn open(program: &OsStr, input: &Path) -> Result<Self> {
@@ -103,10 +106,24 @@ impl VideoReader {
             .args(["-vf", "scale=1920:1080:flags=bicubic"])
             .args(["-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
             .stdin(Stdio::null())
-            .stdout(Stdio::piped());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = spawn(cmd, program)?;
         let stdout = child.stdout.take().context("FFmpeg has no output pipe")?;
-        Ok(Self { child, stdout: BufReader::with_capacity(FRAME_LEN, stdout) })
+        let stderr = child.stderr.take().context("FFmpeg has no error pipe")?;
+        // Drained on its own thread so a chatty FFmpeg can never block on it.
+        let complaints = thread::spawn(move || {
+            let mut kept = String::new();
+            let mut stderr = stderr;
+            let _ = (&mut stderr).take(COMPLAINT_LIMIT).read_to_string(&mut kept);
+            let _ = io::copy(&mut stderr, &mut io::sink());
+            kept
+        });
+        Ok(Self {
+            child,
+            stdout: BufReader::with_capacity(FRAME_LEN, stdout),
+            complaints: Some(complaints),
+        })
     }
 
     /// Fill `luma` with the next frame. Returns `false` at the end of the video.
@@ -127,8 +144,22 @@ impl VideoReader {
         }
     }
 
-    pub(crate) fn finish(self) -> Result<()> {
-        drop(self.stdout);
-        finish(self.child, "reading the video")
+    /// Wait for `FFmpeg` after the last frame and report its verdict.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        let status = self.child.wait().context("waiting for FFmpeg")?;
+        let said = self.complaints.take().and_then(|t| t.join().ok()).unwrap_or_default();
+        if !status.success() {
+            bail!("FFmpeg could not read the video ({status}): {}", said.trim());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VideoReader {
+    /// A reader abandoned half way stops `FFmpeg` instead of leaving it to
+    /// fail on a closed pipe. After `finish` this does nothing.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

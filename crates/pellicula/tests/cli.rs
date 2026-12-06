@@ -84,7 +84,7 @@ fn noise(len: usize) -> Vec<u8> {
 }
 
 const SMALL_GROUPS: [&str; 4] = ["--group-data", "20", "--group-parity", "6"];
-const FAST: [&str; 6] = ["--hold", "1", "--group-data", "20", "--group-parity", "6"];
+const FAST: [&str; 8] = ["--cell", "8", "--hold", "1", "--group-data", "20", "--group-parity", "6"];
 
 /// Create `name` as a key file in `dir` and return its public key.
 fn keygen(dir: &Path, name: &str) -> String {
@@ -165,7 +165,11 @@ fn a_directory_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
     fs::write(dir.join("album/notes.txt"), "line\n".repeat(2000)).unwrap();
     let public = keygen(dir, "key.txt");
 
-    let said = ok(&[&["encode", "album", "a.mp4", "-r", &public][..], &SMALL_GROUPS].concat(), dir);
+    let said = ok(
+        &[&["encode", "album", "a.mp4", "-r", &public, "--preset", "safe"][..], &SMALL_GROUPS]
+            .concat(),
+        dir,
+    );
     assert!(said.starts_with("2 files, 130000 bytes"), "{said}");
 
     let check = |video: &str, out: &str| {
@@ -244,6 +248,12 @@ fn failures_leave_no_output_and_existing_files_are_kept() {
     fails(&[&["encode", "missing", "m.mp4", "-r", &public][..], &FAST].concat(), dir);
     assert_absent(dir, "m.mp4");
 
+    // Downloading only ever takes a plain https address.
+    for bad in ["http://example.com/v", "--exec=calc", "file:///etc/passwd"] {
+        assert!(fails(&["fetch", "--", bad, "got.mp4"], dir).contains("https://"));
+        assert_absent(dir, "got.mp4");
+    }
+
     // Invalid options are rejected before any work.
     for bad in [
         &["--cell", "5"][..],
@@ -277,11 +287,19 @@ fn only_the_right_key_or_passphrase_opens_a_video() {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    // Encoding without saying who may read it is refused.
-    fails(&["encode", "in.bin", "open.mp4"], dir);
+    // With no key given a passphrase is asked for; with no terminal to ask
+    // on, that is an error rather than an unprotected video.
+    assert!(fails(&["encode", "in.bin", "open.mp4"], dir).contains("--passphrase-file"));
     assert_absent(dir, "open.mp4");
 
-    ok(&[&["encode", "in.bin", "two.mp4", "-r", &ours, "-r", &friend][..], &FAST].concat(), dir);
+    // One key on the command line, one from the file `keygen` wrote; default settings.
+    assert_eq!(fs::read_to_string(dir.join("friend.txt.pub")).unwrap().trim(), friend);
+    ok(&["encode", "in.bin", "two.mp4", "-r", &ours, "-R", "friend.txt.pub"], dir);
+    fs::write(dir.join("junk.pub"), "not a key\n").unwrap();
+    assert!(
+        fails(&["encode", "in.bin", "j.mp4", "-R", "junk.pub"], dir).contains("not a public key")
+    );
+    assert_absent(dir, "j.mp4");
     for key in ["ours.txt", "friend.txt"] {
         let out = format!("by-{key}");
         ok(&["decode", "two.mp4", &out, "-i", key], dir);
@@ -291,7 +309,7 @@ fn only_the_right_key_or_passphrase_opens_a_video() {
     assert!(said.contains("cannot decrypt"), "{said}");
     assert_absent(dir, "stolen");
     // Checking needs no key at all.
-    assert!(ok(&["verify", "two.mp4"], dir).contains("groups of 20 data + 6 parity"));
+    assert!(ok(&["verify", "two.mp4"], dir).contains("4 px cells, groups of 223 data + 32 parity"));
 
     // Passphrases, from a file.
     fs::write(dir.join("pass.txt"), "correct horse battery staple\n").unwrap();

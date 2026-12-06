@@ -27,13 +27,14 @@ or build it (Rust 1.85 or newer):
 
 ## Use
 
-    pellicula keygen my.key                           # prints the public key
-    pellicula encode album album.mp4 -r age1...       # file or directory in
-    pellicula verify album.mp4                        # still decodable? no key needed
-    pellicula decode album.mp4 restored -i my.key     # into a new directory
+    pellicula keygen my.key                             # also writes my.key.pub
+    pellicula encode album album.mp4 -R my.key.pub      # file or directory in
+    pellicula fetch https://youtu.be/... back.mp4       # download it again (needs yt-dlp)
+    pellicula verify back.mp4                           # still decodable? no key needed
+    pellicula decode back.mp4 restored -i my.key        # into a new directory
 
-A passphrase works instead of a key: `--passphrase` asks on the terminal,
-`--passphrase-file` reads a file. There is no unencrypted mode.
+With no key options, `encode` and `decode` ask for a passphrase;
+`--passphrase-file` reads one from a file. There is no unencrypted mode.
 
 Run `verify` on what a host gives back before deleting an original; see
 [checking a video host](docs/HOSTS.md).
@@ -60,13 +61,37 @@ behind it come from [measurements](research/channel-sim/README.md).
 A video channel carries roughly 0.3 bits of data per bit of video, so the
 host's bitrate decides the speed.
 
-| Options | Data rate | Video bitrate needed | 1 GB takes |
+| `--preset` | Data rate | Video bitrate needed | 1 GB takes |
 |---|---|---|---|
-| default (`--cell 8 --hold 3`) | about 29 kB/s | about 1.1 Mbit/s | about 10 hours |
-| `--hold 1` | about 88 kB/s | about 2.8 Mbit/s | about 3 hours |
-| `--cell 4 --hold 1` | about 350 kB/s | about 13 Mbit/s | about 50 minutes |
+| `safe` | about 29 kB/s | about 1.1 Mbit/s | about 10 hours |
+| `balanced` | about 88 kB/s | about 2.7 Mbit/s | about 3 hours |
+| `fast` (default) | about 350 kB/s | about 10.5 Mbit/s | about 50 minutes |
+| `max` (60 frames per second) | about 700 kB/s | about 21 Mbit/s | about 25 minutes |
 
-Bitrates were measured with local x264 re-encodes, not on a real host.
+The needed bitrates come from local x264 re-encodes. One real sample backs
+the default: a 1080p video of 4-pixel cells downloaded from YouTube was
+served at 10.7 Mbit/s with every one of its 8.4 million cells still clearly
+dark or bright. `max` has not been tried on a real host.
+
+Encoding and decoding each run at about 1 MB of data per second on a desktop
+PC with the default preset.
+
+## Compared with Infinite Storage Glitch
+
+Pellicula started as a study of
+[KKarmugil/Infinite_Storage_Glitch](https://github.com/KKarmugil/Infinite_Storage_Glitch),
+a Python version of DvorakDwarf's idea.
+
+| | Infinite Storage Glitch (Python) | Pellicula |
+|---|---|---|
+| Data rate | 389 kB/s | 350 kB/s by default, 700 kB/s with `max` |
+| Damaged or lost frames | file silently corrupt | repaired, or a clear error |
+| Output equals input | trailing zero bytes added | byte for byte |
+| Encryption | none | age, always on |
+| What is stored | one file found in the folder | any file or directory, with names |
+| Memory | grows with the file (tens of GB for 100 MB) | constant |
+| Check a download | no | `verify`, without a key |
+| Download from a host | built in (pytube) | `fetch` (yt-dlp) |
 
 ## Security
 

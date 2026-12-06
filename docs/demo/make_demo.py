@@ -191,8 +191,8 @@ def main() -> None:
         title_card(film)
 
         term.scene("1", "Make a key, then store a folder as a video")
-        public = term.run("pellicula keygen my.key").split()[-1]
-        term.run(f"pellicula encode album album.mp4 -r {public}", hold=2.2)
+        term.run("pellicula keygen my.key")
+        term.run("pellicula encode album album.mp4 -R my.key.pub --preset safe", hold=2.6)
 
         data_frames(film, cwd / "album.mp4")
 

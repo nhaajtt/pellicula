@@ -1,5 +1,6 @@
 //! Command-line front end.
 
+mod fetch;
 mod ffmpeg;
 mod keys;
 mod pipe;
@@ -13,12 +14,12 @@ use std::process::ExitCode;
 use std::thread;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 use pellicula_archive::{ArchiveError, Summary};
 use pellicula_codec::{DecodeStats, EncodeParams, Layout, StreamEncoder};
 
-use crate::ffmpeg::{FPS, VideoWriter};
+use crate::ffmpeg::VideoWriter;
 use crate::keys::{OpenArgs, SealArgs};
 use crate::source::VideoSource;
 
@@ -48,14 +49,18 @@ enum Command {
         output: PathBuf,
         #[command(flatten)]
         seal: SealArgs,
-        /// Edge of a data cell in pixels. Smaller holds more and needs a
-        /// higher video bitrate to survive.
-        #[arg(long, default_value_t = 8, value_parser = parse_cell)]
-        cell: u8,
-        /// Video frames each data frame is shown for. More is slower and
-        /// survives lower bitrates.
-        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=30))]
-        hold: u8,
+        /// Speed against the video bitrate needed to survive a host.
+        #[arg(long, value_enum, default_value_t = Preset::Fast)]
+        preset: Preset,
+        /// Edge of a data cell in pixels, overriding the preset.
+        #[arg(long, value_parser = parse_cell)]
+        cell: Option<u8>,
+        /// Video frames each data frame is shown for, overriding the preset.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=30))]
+        hold: Option<u8>,
+        /// Frames per second of the video, overriding the preset.
+        #[arg(long, value_parser = clap::value_parser!(u8).range(10..=60))]
+        fps: Option<u8>,
         /// Data frames per protection group.
         #[arg(long, default_value_t = 223, value_parser = clap::value_parser!(u8).range(1..))]
         group_data: u8,
@@ -81,12 +86,51 @@ enum Command {
         #[arg(long, value_name = "MB")]
         max_size: Option<u64>,
     },
+    /// Download a video from a host with yt-dlp, ready for `verify` and `decode`.
+    Fetch {
+        /// Address of the video, starting with https://.
+        url: String,
+        /// Video file to write.
+        output: PathBuf,
+        /// Picture height to ask the host for.
+        #[arg(long, default_value_t = 1080)]
+        height: u16,
+        /// yt-dlp program to run.
+        #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
+        yt_dlp: OsString,
+    },
     /// Check that a video can still be decoded and how much damage it has.
     /// Needs no key; run it on what a host gives back before trusting it.
     Verify {
         /// Video to check.
         input: PathBuf,
     },
+}
+
+/// Ready-made settings. Faster ones need the host to keep a higher bitrate.
+#[derive(Clone, Copy, ValueEnum)]
+enum Preset {
+    /// About 29 kB/s; survives roughly 1.1 Mbit/s.
+    Safe,
+    /// About 88 kB/s; survives roughly 2.7 Mbit/s.
+    Balanced,
+    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which `YouTube` was seen
+    /// to give 1080p video of this kind.
+    Fast,
+    /// About 700 kB/s at 60 frames per second; needs roughly 21 Mbit/s.
+    Max,
+}
+
+impl Preset {
+    /// Cell edge, hold and frames per second.
+    fn settings(self) -> (u8, u8, u8) {
+        match self {
+            Self::Safe => (8, 3, 30),
+            Self::Balanced => (8, 1, 30),
+            Self::Fast => (4, 1, 30),
+            Self::Max => (4, 1, 60),
+        }
+    }
 }
 
 fn parse_cell(text: &str) -> Result<u8, String> {
@@ -118,8 +162,10 @@ fn run(cli: Cli) -> Result<()> {
             input,
             output,
             seal,
+            preset,
             cell,
             hold,
+            fps,
             group_data,
             group_parity,
             crf,
@@ -134,14 +180,22 @@ fn run(cli: Cli) -> Result<()> {
                 "{} exists; pass --force to replace it",
                 output.display()
             );
-            let layout = Layout::from_profile(cell).context("unsupported cell size")?;
+            let (preset_cell, preset_hold, preset_fps) = preset.settings();
+            let layout = Layout::from_profile(cell.unwrap_or(preset_cell))
+                .context("unsupported cell size")?;
+            let timing =
+                Timing { hold: hold.unwrap_or(preset_hold), fps: fps.unwrap_or(preset_fps) };
             let mut stream_id = [0u8; 8];
             getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
             let params = EncodeParams { layout, group_data, group_parity, stream_id };
             let encryptor = seal.encryptor()?;
             into_place(&output, |partial| {
-                encode(&cli.ffmpeg, &input, partial, encryptor, params, hold, crf)
+                encode(&cli.ffmpeg, &input, partial, encryptor, params, timing, crf)
             })
+        }
+        Command::Fetch { url, output, height, yt_dlp } => {
+            ensure!(!output.exists(), "{} already exists", output.display());
+            fetch::fetch(&yt_dlp, &url, &output, height)
         }
         Command::Decode { input, output, open, max_size } => {
             ensure!(!output.exists(), "{} already exists", output.display());
@@ -151,6 +205,13 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Verify { input } => verify(&cli.ffmpeg, &input),
     }
+}
+
+/// How data frames are spread over video frames.
+#[derive(Clone, Copy)]
+struct Timing {
+    hold: u8,
+    fps: u8,
 }
 
 /// Run `work` against a temporary neighbour of `output` and move it into
@@ -185,7 +246,7 @@ fn encode(
     output: &Path,
     encryptor: age::Encryptor,
     params: EncodeParams,
-    hold: u8,
+    timing: Timing,
     crf: u8,
 ) -> Result<()> {
     ensure!(input.exists(), "{} does not exist", input.display());
@@ -204,10 +265,10 @@ fn encode(
         });
         let drawn = (|| -> Result<u64> {
             let mut encoder = StreamEncoder::new(sealed_in, params)?;
-            let mut video = VideoWriter::create(ffmpeg, output, crf)?;
+            let mut video = VideoWriter::create(ffmpeg, output, crf, timing.fps)?;
             let mut frames = 0u64;
             while let Some(luma) = encoder.next_frame()? {
-                for _ in 0..hold {
+                for _ in 0..timing.hold {
                     video.write(&luma)?;
                 }
                 frames += 1;
@@ -229,12 +290,16 @@ fn encode(
     for path in &summary.skipped {
         writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
     }
-    let seconds = frames * u64::from(hold) / u64::from(FPS);
+    let seconds = frames * u64::from(timing.hold) / u64::from(timing.fps);
     writeln!(
         io::stdout(),
         "{} files, {} bytes -> {frames} data frames, {seconds} s of video",
         summary.files,
         summary.bytes
+    )?;
+    writeln!(
+        io::stdout(),
+        "after uploading, run `pellicula verify` on the host's copy before deleting anything"
     )?;
     Ok(())
 }

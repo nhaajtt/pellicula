@@ -17,14 +17,19 @@ use clap::Args;
 /// busy for hours. 2^22 is four times what age writes today.
 const MAX_SCRYPT_LOG_N: u8 = 22;
 
-/// Who may decrypt what is being encoded.
+/// Who may decrypt what is being encoded. With none of these, a passphrase
+/// is asked for on the terminal.
 #[derive(Args)]
-#[group(required = true)]
+#[group(required = false)]
 pub(crate) struct SealArgs {
     /// Public key that may decrypt (age1...). May be given several times.
     #[arg(short, long, value_name = "KEY", conflicts_with_all = ["passphrase", "passphrase_file"])]
     recipient: Vec<age::x25519::Recipient>,
-    /// Ask for a passphrase on the terminal.
+    /// File of public keys, one per line, such as the `.pub` file written by
+    /// `keygen`. May be given several times.
+    #[arg(short = 'R', long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
+    recipients_file: Vec<PathBuf>,
+    /// Ask for a passphrase on the terminal (the default).
     #[arg(long, conflicts_with = "passphrase_file")]
     passphrase: bool,
     /// Read the passphrase from the first line of a file.
@@ -32,14 +37,15 @@ pub(crate) struct SealArgs {
     passphrase_file: Option<PathBuf>,
 }
 
-/// What to decrypt with.
+/// What to decrypt with. With none of these, a passphrase is asked for on
+/// the terminal.
 #[derive(Args)]
-#[group(required = true)]
+#[group(required = false)]
 pub(crate) struct OpenArgs {
     /// Key file made by `keygen`. May be given several times.
     #[arg(short, long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
     identity: Vec<PathBuf>,
-    /// Ask for the passphrase on the terminal.
+    /// Ask for the passphrase on the terminal (the default).
     #[arg(long, conflicts_with = "passphrase_file")]
     passphrase: bool,
     /// Read the passphrase from the first line of a file.
@@ -49,8 +55,26 @@ pub(crate) struct OpenArgs {
 
 impl SealArgs {
     pub(crate) fn encryptor(&self) -> Result<age::Encryptor> {
-        if !self.recipient.is_empty() {
-            let recipients = self.recipient.iter().map(|r| -> &dyn age::Recipient { r });
+        let mut keys = self.recipient.clone();
+        for path in &self.recipients_file {
+            let text = fs::read_to_string(path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
+            let lines =
+                text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+            let before = keys.len();
+            for line in lines {
+                let key = line.parse().map_err(|e: &str| {
+                    anyhow::anyhow!(
+                        "{} holds something that is not a public key: {e}",
+                        path.display()
+                    )
+                })?;
+                keys.push(key);
+            }
+            ensure!(keys.len() > before, "{} contains no public keys", path.display());
+        }
+        if !keys.is_empty() {
+            let recipients = keys.iter().map(|r| -> &dyn age::Recipient { r });
             return age::Encryptor::with_recipients(recipients).context("invalid recipients");
         }
         let passphrase = if let Some(file) = &self.passphrase_file {
@@ -109,10 +133,16 @@ fn from_file(path: &Path) -> Result<SecretString> {
     Ok(SecretString::from(line.to_owned()))
 }
 
-/// Create a new key file and return its public key.
+/// Create a new key file, and next to it a `.pub` file holding the public
+/// key. Returns the public key.
 pub(crate) fn generate(path: &Path) -> Result<String> {
     let identity = age::x25519::Identity::generate();
     let public = identity.to_public().to_string();
+    let mut public_name = path.file_name().context("key file has no name")?.to_os_string();
+    public_name.push(".pub");
+    let public_path = path.with_file_name(public_name);
+    ensure!(!path.exists(), "{} already exists; a key file is never overwritten", path.display());
+    ensure!(!public_path.exists(), "{} already exists", public_path.display());
 
     let mut options = OpenOptions::new();
     options.write(true).create_new(true); // never replace an existing key
@@ -132,5 +162,7 @@ pub(crate) fn generate(path: &Path) -> Result<String> {
     writeln!(file, "# public key: {public}")?;
     writeln!(file, "{}", identity.to_string().expose_secret())?;
     file.sync_all()?;
+    fs::write(&public_path, format!("{public}\n"))
+        .with_context(|| format!("cannot write {}", public_path.display()))?;
     Ok(public)
 }

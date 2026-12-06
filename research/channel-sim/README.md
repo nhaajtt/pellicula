@@ -46,3 +46,11 @@ frame is held for. Bitrates are what x264 actually produced, not the target.
   bitrate per video. The numbers set the starting profiles; the profiles are
   confirmed only by uploading test videos to the host and decoding what
   comes back.
+
+## A real host sample
+
+`cell_margin.py` reads any video of two-level cells on a fixed grid and
+counts cells that came back neither clearly dark nor clearly bright. On a
+1080p video of 4-pixel cells downloaded from YouTube (H.264, 10.7 Mbit/s,
+65 frames) it found none among 8.4 million. That is far more bitrate than the
+1.5 to 6 Mbit/s assumed above, and it is what the `fast` preset relies on.
