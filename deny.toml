@@ -4,6 +4,13 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Each entry is a known advisory in a dependency that has no fixed release we
+# can move to, with the reason it does not reach this program. Remove an
+# entry as soon as `cargo update` can clear it.
+ignore = [
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.x enables its AVX-512 backend only on a nightly compiler; releases are built with the pinned stable toolchain. No fixed 4.x release exists and age 0.12 requires 4.x." },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint is pulled in by p256, used only by age's hardware-token recipient types. This program accepts X25519 keys and passphrases only, so that code never runs on secret data." },
+]
 
 [licenses]
 version = 2
