@@ -37,17 +37,26 @@ artifact.
 
 | Threat | Measure |
 |---|---|
-| A1 reads content or metadata | Everything, including the archive index, is encrypted before any error-correction or framing. No home-made cryptography: the encryption layer is the age format. |
-| A1 learns exact size | Optional length padding. |
+| A1 reads content or metadata | Everything, including file names and sizes, is encrypted before any error correction or framing. No home-made cryptography: the encryption layer is the age format. |
 | A2 alters data | Authenticated encryption per chunk; chunk order and the end of the stream are authenticated, so truncation and reordering are detected. |
-| A2 causes partial output | Output is written to a temporary location and moved into place only after the last chunk authenticates. |
+| A2 causes partial output | Output is written next to the destination and moved into place only after the last chunk authenticates and the archive ends cleanly. |
 | A2 or A3 forges frame headers | Headers are outside the encryption and are treated as hints. A forged header can make decoding fail, never succeed with wrong data. |
-| A3 exploits the parsers | All parsing code is safe Rust (`unsafe` is forbidden workspace-wide), lengths are bounded before allocation, and every parser has a fuzz target. |
-| A3 exploits the video decoder | FFmpeg runs as a separate process with allow-lists for protocols, containers and codecs, no network use, and operating-system sandboxing where available. |
-| A3 decompression bomb | Decompression has a window limit and an output budget derived from the authenticated stream. |
-| A3 archive path tricks | Extraction refuses absolute paths, `..`, links pointing outside the destination, device names, alternate data streams and names that collide on case-insensitive file systems. |
-| A4 dependency compromise | Few dependencies, lock file enforced, advisory and licence checks on every push and daily, pinned CI actions, signed releases with provenance and a bill of materials. |
-| Key exposure in memory or logs | Secrets are never accepted as command-line arguments or environment variables, are wiped from memory after use, and never logged. |
+| A3 exploits the parsers | All parsing code is safe Rust (`unsafe` is forbidden workspace-wide) and lengths are bounded before allocation. The header, frame body, Reed-Solomon decoder and archive extractor are fuzzed on every push; the stream decoder is covered by property and end-to-end tests. |
+| A3 exploits the video decoder | FFmpeg runs as a separate process, is given paths that cannot be read as options or URLs, and may open only local files, two container families and five video codecs. |
+| A3 makes the passphrase check expensive | The scrypt cost read from a video is capped. |
+| A3 decompression bomb | LZ4 cannot expand by more than about 255 times, and `--max-size` bounds what is extracted. |
+| A3 archive path tricks | The archive format has no links or absolute paths. Extraction goes into a directory that must not exist, refuses unsafe names, never overwrites, and never writes through a directory it did not create. |
+| A4 dependency compromise | Few dependencies, lock file enforced, advisory and licence checks on every push and daily, CI actions pinned by commit, releases with checksums and a bill of materials. |
+| Key exposure | Secrets are never accepted as command-line arguments or environment variables and never logged. Key files are created private and never overwritten. |
+
+## Known gaps
+
+- **FFmpeg is not sandboxed by the operating system.** A bug in one of the
+  allowed decoders could still be exploited by a crafted video. Decode
+  untrusted videos in a container or virtual machine.
+- **The exact size is visible.** There is no length padding.
+- **Provenance attestation is produced only when the repository is public.**
+- **The age library used has not had an independent audit.**
 
 ## Out of scope
 

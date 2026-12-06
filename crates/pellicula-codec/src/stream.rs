@@ -224,7 +224,8 @@ impl std::error::Error for DecodeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(e) => Some(e),
-            Self::GroupLost { cause, .. } => Some(cause),
+            // `GroupLost` already prints its cause; listing it again as a
+            // source would show it twice.
             _ => None,
         }
     }

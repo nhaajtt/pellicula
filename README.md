@@ -1,78 +1,115 @@
 # Pellicula
 
-Store files as video that survives lossy re-encoding, and get them back
-byte for byte.
+[![CI](https://github.com/nhaajtt/pellicula/actions/workflows/ci.yml/badge.svg)](https://github.com/nhaajtt/pellicula/actions/workflows/ci.yml)
 
-**Status: early development.** Encoding, encryption and decoding work and
-survive re-encoding, but the format may still change. Do not rely on it for
-anything you cannot lose.
+Store files as video that survives lossy re-encoding, and get them back
+byte for byte. Encrypted, error-corrected, written in Rust.
+
+![Demo: encode a folder, re-encode the video, decode it back](docs/demo/demo.gif)
+
+Every command in the demo is really run by [the script that renders it](docs/demo/make_demo.py).
+
+- **Private.** Contents, names and sizes are encrypted with the
+  [age](https://age-encryption.org) format before anything is drawn.
+- **Durable.** Three layers of error correction repair damaged frames and
+  rebuild lost ones after a host re-encodes or rescales the video.
+- **All or nothing.** A video that was modified, cut short or made for
+  another key fails with an error and writes nothing.
+
+## Install
+
+Download a build from [Releases](https://github.com/nhaajtt/pellicula/releases),
+or build it (Rust 1.85 or newer):
+
+    cargo install --locked --path crates/pellicula
+
+`ffmpeg` must be on the path, or pass `--ffmpeg <path>`.
 
 ## Use
 
-    pellicula keygen my.key
-    pellicula encode notes.zip notes.mp4 --recipient age1...
-    pellicula decode notes.mp4 notes.zip --identity my.key
+    pellicula keygen my.key                           # prints the public key
+    pellicula encode album album.mp4 -r age1...       # file or directory in
+    pellicula verify album.mp4                        # still decodable? no key needed
+    pellicula decode album.mp4 restored -i my.key     # into a new directory
 
-`keygen` prints the public key to pass as `--recipient`. A passphrase works
-too: `--passphrase` asks on the terminal, `--passphrase-file` reads a file.
-There is no unencrypted mode.
+A passphrase works instead of a key: `--passphrase` asks on the terminal,
+`--passphrase-file` reads a file. There is no unencrypted mode.
 
-Needs `ffmpeg` on the path, or pass `--ffmpeg <path>`.
-
-## Security
-
-- Everything stored is encrypted and authenticated with the
-  [age](https://age-encryption.org) format. What a video holds can be opened
-  by any age implementation once the bytes are recovered.
-- A video that was modified, cut short or made for another key fails with an
-  error and writes nothing.
-- Secrets come from key files, a passphrase file or the terminal, never from
-  command-line arguments or the environment.
-- FFmpeg runs as a separate process and may only open local files, MP4/MOV
-  and Matroska/WebM containers, and H.264, HEVC, VP8, VP9 and AV1 video.
-
-See the [threat model](docs/THREAT_MODEL.md) for what is and is not covered.
-
-`encode` options trade capacity against the video bitrate needed to survive:
-
-| Option | Default | Effect |
-|---|---|---|
-| `--cell` | 8 | Cell edge in pixels: 4, 8 or 16. Smaller holds more. |
-| `--hold` | 3 | Video frames per data frame. More survives lower bitrates. |
-| `--group-data` | 223 | Data frames per protection group. |
-| `--group-parity` | 32 | Frames of a group that may be lost and rebuilt. |
-
-With the defaults one megabyte is about 36 seconds of video.
+Run `verify` on what a host gives back before deleting an original; see
+[checking a video host](docs/HOSTS.md).
 
 ## How it works
 
-Each 1920x1080 frame carries a header, drawn at the top and again at the
-bottom, and a grid of dark and bright cells. Three layers repair damage:
+```
+files -> archive -> LZ4 -> age encryption -> groups of frames -> 1080p video
+```
+
+Each frame carries a header, drawn at the top and again at the bottom, and a
+grid of dark and bright cells.
 
 1. Reed-Solomon parity inside every frame fixes scattered wrong bytes.
 2. A checksum per frame turns anything worse into a known-missing frame.
-3. Reed-Solomon parity across each group of frames rebuilds missing frames.
+3. Reed-Solomon parity across each group of frames rebuilds missing frames:
+   by default any 32 of every 255.
 
-## Layout
+The format is specified in [docs/FORMAT.md](docs/FORMAT.md); the choices
+behind it come from [measurements](research/channel-sim/README.md).
+
+## Capacity
+
+A video channel carries roughly 0.3 bits of data per bit of video, so the
+host's bitrate decides the speed.
+
+| Options | Data rate | Video bitrate needed | 1 GB takes |
+|---|---|---|---|
+| default (`--cell 8 --hold 3`) | about 29 kB/s | about 1.1 Mbit/s | about 10 hours |
+| `--hold 1` | about 88 kB/s | about 2.8 Mbit/s | about 3 hours |
+| `--cell 4 --hold 1` | about 350 kB/s | about 13 Mbit/s | about 50 minutes |
+
+Bitrates were measured with local x264 re-encodes, not on a real host.
+
+## Security
+
+- No home-made cryptography; the stored stream opens with any age
+  implementation.
+- Secrets come from key files, a passphrase file or the terminal, never from
+  arguments or the environment.
+- Extraction refuses unsafe paths, never overwrites and never leaves the
+  destination directory.
+- FFmpeg runs as a separate process limited to local files, MP4/MOV and
+  Matroska/WebM, and H.264, HEVC, VP8, VP9 and AV1.
+- No `unsafe` code. Parsers are fuzzed and dependencies are checked for
+  advisories on every push and daily.
+
+The [threat model](docs/THREAT_MODEL.md) lists what is covered and the known
+gaps: FFmpeg is not sandboxed by the operating system, and the exact size of
+what is stored is visible. Report problems as described in
+[SECURITY.md](SECURITY.md).
+
+## Limits
+
+- A host can delete a video or change its encoder. Never keep the only copy
+  of something on one, and check that its terms allow this use.
+- Timestamps, permissions and links are not stored.
+- The format is at version 1 and this is a 0.1 release.
+
+## Development
+
+    cargo test --workspace
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo deny check
 
 | Crate | Purpose |
 |---|---|
 | `pellicula-fec` | Reed-Solomon error and erasure correction over GF(2^8) |
 | `pellicula-format` | Frame header, frame body and group protection, as bytes |
 | `pellicula-codec` | Bytes to luma frames and back |
+| `pellicula-archive` | Files and directories, safe to extract |
 | `pellicula` | Command-line program, runs FFmpeg |
 
-- [Threat model](docs/THREAT_MODEL.md)
-- [Channel measurements](research/channel-sim/README.md) behind the layout choices
-- [Security policy](SECURITY.md)
-
-## Building
-
-    cargo test --workspace
-
-Requires Rust 1.85 or newer.
+End-to-end tests need `ffmpeg`. Fuzz targets are in `fuzz/` and run with
+`cargo fuzz run <target>` on a nightly toolchain.
 
 ## Licence
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
-[MIT](LICENSE-MIT) at your option.
+[Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
