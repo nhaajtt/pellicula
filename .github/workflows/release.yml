@@ -43,17 +43,17 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 --locked |
             python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="pellicula"))')
           test "v$version" = "$TAG" || { echo "tag $TAG does not match version $version"; exit 1; }
-      - run: cargo build --release --locked --target "$TARGET" -p pellicula
+      - run: cargo build --release --locked --target "$TARGET" -p pellicula -p pellicula-gui
       - name: Package
         run: |
           name="pellicula-$TAG-$TARGET"
           mkdir "$name"
           cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/pellicula.exe" "$name/"
+            cp "target/$TARGET/release/pellicula.exe" "target/$TARGET/release/pellicula-gui.exe" "$name/"
             7z a -bso0 "$name.zip" "$name"
           else
-            cp "target/$TARGET/release/pellicula" "$name/"
+            cp "target/$TARGET/release/pellicula" "target/$TARGET/release/pellicula-gui" "$name/"
             tar -czf "$name.tar.gz" "$name"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -90,6 +90,7 @@ jobs:
         run: |
           cargo cyclonedx --format json --override-filename sbom
           cp crates/pellicula/sbom.json "dist/pellicula-$TAG.cdx.json"
+          cp crates/pellicula-gui/sbom.json "dist/pellicula-gui-$TAG.cdx.json"
           cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       # Provenance needs a public repository on a free plan.
       - if: github.event.repository.visibility == 'public'

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -60,7 +60,12 @@ fn rate(layout: Layout, hold: u8, fps: u8) -> u64 {
 }
 
 /// Write the probe video: `seconds` of every setting, one after the other.
-pub(crate) fn make(ffmpeg: &OsStr, output: &Path, seconds: u8, fps: u8, crf: u8) -> Result<String> {
+/// Returns what to do next, for people.
+///
+/// # Errors
+///
+/// When the video cannot be written.
+pub fn make(ffmpeg: &OsStr, output: &Path, seconds: u8, fps: u8, crf: u8) -> Result<String> {
     let mut video = VideoWriter::create(ffmpeg, output, crf, fps)?;
     for (index, setting) in (0u8..).zip(&SETTINGS) {
         let layout = Layout::from_profile(setting.cell).context("unsupported cell size")?;
@@ -100,8 +105,13 @@ enum Outcome {
     Lost(String),
 }
 
-/// Read a probe video that has been through a host and report on every setting.
-pub(crate) fn read(ffmpeg: &OsStr, input: &Path, fps: u8) -> Result<String> {
+/// Read a probe video that has been through a host and report on every
+/// setting, ending with the fastest one to use.
+///
+/// # Errors
+///
+/// When the video cannot be read at all.
+pub fn read(ffmpeg: &OsStr, input: &Path, fps: u8) -> Result<String> {
     anyhow::ensure!(input.is_file(), "{} is not a file", input.display());
     let mut video = VideoReader::open(ffmpeg, input)?;
     let mut streams: BTreeMap<u8, StreamDecoder<io::Sink>> = BTreeMap::new();
@@ -170,10 +180,4 @@ pub(crate) fn read(ffmpeg: &OsStr, input: &Path, fps: u8) -> Result<String> {
         "
 ",
     ))
-}
-
-/// Print a report, whatever it is.
-pub(crate) fn say(report: &str) -> Result<()> {
-    writeln!(io::stdout(), "{report}")?;
-    Ok(())
 }

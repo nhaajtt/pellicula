@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+- Desktop app, `pellicula-gui`: drag and drop, password or key file, a
+  progress bar with time left, cancel at any point, and tabs to make a
+  video, get files back, check a video and download one. FFmpeg and yt-dlp
+  are found next to the app or on the path.
+- `pellicula` without arguments asks what to do, step by step, with a
+  progress bar.
+- English and Vietnamese, from the system language or `PELLICULA_LANG`.
+- The jobs are now a library (`pellicula::ops`) with progress and
+  cancellation; a cancelled or failed job leaves no partial files.
+- A video abandoned half way stops FFmpeg at once.
+- First real-host result for a Pellicula video: YouTube served it at
+  11.5 Mbit/s and it decoded with no damaged frame.
+
 ## 0.3.0
 
 - `calibrate make` and `calibrate read`: a probe video that shows which

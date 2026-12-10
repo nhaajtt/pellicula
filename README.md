@@ -18,14 +18,32 @@ Every command in the demo is really run by [the script that renders it](docs/dem
 
 ## Install
 
-Download a build from [Releases](https://github.com/nhaajtt/pellicula/releases),
-or build it (Rust 1.85 or newer):
+Download a build from [Releases](https://github.com/nhaajtt/pellicula/releases).
+Each holds two programs: `pellicula`, for the terminal, and `pellicula-gui`,
+the desktop app. Or build them:
 
-    cargo install --locked --path crates/pellicula
+    cargo install --locked --path crates/pellicula       # Rust 1.85 or newer
+    cargo install --locked --path crates/pellicula-gui   # Rust 1.95 or newer
 
-`ffmpeg` must be on the path, or pass `--ffmpeg <path>`.
+`ffmpeg` (and `yt-dlp`, for downloads) must be on the path or, for the app,
+in the same folder as the app. The command line also takes `--ffmpeg <path>`.
 
 ## Use
+
+**The app.** Drop a file or folder on it, type a password, and press *Make
+the video*. The other tabs get files back, check a video and download one
+from YouTube. Every job shows its progress and can be cancelled; nothing
+half-written is left behind.
+
+![The app, making a video](docs/app.png)
+
+**Step by step in a terminal.** Run `pellicula` with no arguments (or
+double-click it) and it asks what to do, one question at a time.
+
+Both speak English and Vietnamese, following the system language;
+`PELLICULA_LANG=vi` or `en` chooses.
+
+**The commands.**
 
     pellicula keygen my.key                             # also writes my.key.pub
     pellicula encode album album.mp4 -R my.key.pub      # file or directory in
@@ -81,10 +99,12 @@ host's bitrate decides the speed.
 | `fast` (default) | about 350 kB/s | about 10.5 Mbit/s | about 50 minutes |
 | `max` (60 frames per second) | about 700 kB/s | about 21 Mbit/s | about 25 minutes |
 
-The needed bitrates come from local x264 re-encodes. One real sample backs
+The needed bitrates come from local x264 re-encodes. Two real samples back
 the default: a 1080p video of 4-pixel cells downloaded from YouTube was
 served at 10.7 Mbit/s with every one of its 8.4 million cells still clearly
-dark or bright. `max` has not been tried on a real host.
+dark or bright, and a short video made by Pellicula with the `fast` preset
+came back from YouTube at 11.5 Mbit/s and decoded with no damaged frame.
+Long videos and `max` have not been tried on a real host.
 
 Frames are drawn and read on all processor cores. On a 32-thread desktop
 the default preset encodes about 1.4 MB and verifies about 4.5 MB of data
@@ -137,6 +157,8 @@ stored stays visible. Report problems as described in
   of something on one, and check that its terms allow this use.
 - Timestamps, permissions and links are not stored.
 - The format is at version 1 and the program is before 1.0.
+- The builds are not signed: Windows SmartScreen and macOS Gatekeeper warn
+  before the first run. On macOS the app is a plain program, not an `.app`.
 
 ## Development
 
@@ -150,7 +172,8 @@ stored stays visible. Report problems as described in
 | `pellicula-format` | Frame header, frame body and group protection, as bytes |
 | `pellicula-codec` | Bytes to luma frames and back |
 | `pellicula-archive` | Files and directories, safe to extract |
-| `pellicula` | Command-line program, runs FFmpeg |
+| `pellicula` | The jobs as a library, and the command-line program; runs FFmpeg |
+| `pellicula-gui` | Desktop app (egui) |
 
 End-to-end tests need `ffmpeg`. Fuzz targets are in `fuzz/` and run with
 `cargo fuzz run <target>` on a nightly toolchain.

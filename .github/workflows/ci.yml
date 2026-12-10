@@ -45,9 +45,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         toolchain: [stable]
+        packages: [--workspace]
         include:
+          # Minimum supported version of the library and command, keep in
+          # step with Cargo.toml. The desktop app needs a newer compiler.
           - os: ubuntu-latest
-            toolchain: "1.85" # minimum supported version, keep in step with Cargo.toml
+            toolchain: "1.85"
+            packages: --workspace --exclude pellicula-gui
     defaults:
       run:
         shell: bash # the same shell on every system
@@ -68,8 +72,9 @@ jobs:
             Windows) choco install ffmpeg --no-progress -y ;;
           esac
           ffmpeg -version | head -n 1
-      - run: cargo test --workspace --locked
+      - run: cargo test $PACKAGES --locked
         env:
+          PACKAGES: ${{ matrix.packages }}
           PELLICULA_REQUIRE_FFMPEG: "1"
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: ${{ runner.os == 'Windows' && 'auto' || 'require' }}
@@ -106,7 +111,8 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
-      - run: cargo llvm-cov --workspace --locked --summary-only --fail-under-lines 85
+      # The desktop app is drawing code; its logic is unit-tested in the test job.
+      - run: cargo llvm-cov --workspace --exclude pellicula-gui --locked --summary-only --fail-under-lines 85
         env:
           PELLICULA_REQUIRE_FFMPEG: "1"
           PELLICULA_SANDBOX: require

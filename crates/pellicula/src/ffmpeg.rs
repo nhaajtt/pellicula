@@ -44,7 +44,7 @@ fn spawn(mut cmd: Command, program: &OsStr) -> Result<Child> {
     })
 }
 
-fn finish(mut child: Child, what: &str) -> Result<()> {
+fn finish(child: &mut Child, what: &str) -> Result<()> {
     let status = child.wait().with_context(|| format!("waiting for FFmpeg ({what})"))?;
     if !status.success() {
         bail!("FFmpeg failed while {what} ({status})");
@@ -86,7 +86,18 @@ impl VideoWriter {
         if let Some(mut stdin) = self.stdin.take() {
             stdin.flush().context("FFmpeg stopped accepting frames")?;
         }
-        finish(self.child, "writing the video")
+        finish(&mut self.child, "writing the video")
+    }
+}
+
+impl Drop for VideoWriter {
+    /// A video abandoned half way stops `FFmpeg` at once, so the unfinished
+    /// file is closed and can be removed. After `finish` this does nothing.
+    fn drop(&mut self) {
+        if self.stdin.take().is_some() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

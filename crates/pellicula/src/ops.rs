@@ -1,0 +1,548 @@
+//! The jobs: encode, decode, list, verify and fetch.
+//!
+//! Every job takes a [`Meter`] for progress and cancellation, and returns a
+//! report instead of printing, so the command line and the desktop app show
+//! the same results in their own way.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use anyhow::{Context, Result, anyhow, ensure};
+use clap::ValueEnum;
+use lz4_flex::frame::FrameEncoder;
+use pellicula_archive::{ArchiveError, Summary};
+pub use pellicula_codec::DecodeStats;
+use pellicula_codec::{EncodeParams, Layout, StreamEncoder};
+
+use crate::ffmpeg::VideoWriter;
+use crate::meter::{Cancelled, Meter, is_cancelled};
+use crate::padding::{Counting, Unpadded};
+use crate::pipe;
+use crate::source::VideoSource;
+
+/// Ready-made settings. Faster ones need the host to keep a higher bitrate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Preset {
+    /// About 29 kB/s; survives roughly 1.1 Mbit/s.
+    Safe,
+    /// About 88 kB/s; survives roughly 2.7 Mbit/s.
+    Balanced,
+    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which `YouTube` was seen
+    /// to give 1080p video of this kind.
+    #[default]
+    Fast,
+    /// About 700 kB/s at 60 frames per second; needs roughly 21 Mbit/s.
+    Max,
+}
+
+impl Preset {
+    /// Cell edge, hold and frames per second.
+    #[must_use]
+    pub fn settings(self) -> (u8, u8, u8) {
+        match self {
+            Self::Safe => (8, 3, 30),
+            Self::Balanced => (8, 1, 30),
+            Self::Fast => (4, 1, 30),
+            Self::Max => (4, 1, 60),
+        }
+    }
+}
+
+/// What to encode, where, and how.
+#[derive(Clone, Debug)]
+pub struct EncodeJob {
+    /// File or directory to store.
+    pub input: PathBuf,
+    /// Video to write. With volumes, `name.001.mp4` and so on next to it.
+    pub output: PathBuf,
+    /// Edge of a data cell in pixels: one of [`Layout::CELLS`].
+    pub cell: u8,
+    /// Video frames each data frame is shown for.
+    pub hold: u8,
+    /// Frames per second of the video.
+    pub fps: u8,
+    /// Video frames per volume, or one video for everything.
+    pub volume_frames: Option<u64>,
+    /// Data frames per protection group.
+    pub group_data: u8,
+    /// Parity frames per group.
+    pub group_parity: u8,
+    /// x264 quality, lower is better.
+    pub crf: u8,
+    /// Replace videos that already exist.
+    pub force: bool,
+}
+
+impl EncodeJob {
+    /// A job with the settings of `preset` and the usual protection.
+    #[must_use]
+    pub fn new(input: PathBuf, output: PathBuf, preset: Preset) -> Self {
+        let (cell, hold, fps) = preset.settings();
+        Self {
+            input,
+            output,
+            cell,
+            hold,
+            fps,
+            volume_frames: None,
+            group_data: 223,
+            group_parity: 32,
+            crf: 12,
+            force: false,
+        }
+    }
+
+    /// Start a new video every `minutes` minutes.
+    pub fn split_every(&mut self, minutes: u32) {
+        self.volume_frames = Some(u64::from(minutes) * 60 * u64::from(self.fps));
+    }
+}
+
+/// What [`encode`] did.
+#[derive(Clone, Debug)]
+pub struct Encoded {
+    /// Files stored.
+    pub files: u64,
+    /// Bytes of file content stored.
+    pub bytes: u64,
+    /// Data frames written.
+    pub frames: u64,
+    /// Length of the video.
+    pub seconds: u64,
+    /// The videos written, in order.
+    pub videos: Vec<PathBuf>,
+    /// Entries left out because they are not regular files or directories.
+    pub skipped: Vec<PathBuf>,
+}
+
+/// Pack, compress, pad, encrypt and draw `job.input` into a video.
+///
+/// Progress is counted in input bytes. Videos are written under temporary
+/// names and appear under their final names only when everything succeeded.
+///
+/// # Errors
+///
+/// When the input cannot be read, a video cannot be written, `FFmpeg` fails
+/// or the meter is cancelled.
+pub fn encode(
+    ffmpeg: &OsStr,
+    job: &EncodeJob,
+    encryptor: age::Encryptor,
+    meter: &Meter,
+) -> Result<Encoded> {
+    ensure!(
+        usize::from(job.group_data) + usize::from(job.group_parity) <= 255,
+        "a group can have at most 255 frames in total"
+    );
+    ensure!(job.group_data > 0, "a group needs at least one data frame");
+    ensure!(job.hold > 0 && job.fps > 0, "hold and frames per second must be positive");
+    let layout = Layout::from_profile(job.cell).context("unsupported cell size")?;
+    ensure!(job.input.exists(), "{} does not exist", job.input.display());
+    let mut stream_id = [0u8; 8];
+    getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
+    let params = EncodeParams {
+        layout,
+        group_data: job.group_data,
+        group_parity: job.group_parity,
+        stream_id,
+    };
+    meter.set_total(input_size(&job.input));
+
+    let mut volumes = Volumes {
+        output: job.output.clone(),
+        limit: job.volume_frames.filter(|&frames| frames > 0),
+        force: job.force,
+        made: Vec::new(),
+    };
+    let done = draw(ffmpeg, job, &mut volumes, encryptor, params, meter)
+        .and_then(|report| volumes.commit().map(|()| report));
+    if done.is_err() {
+        volumes.discard();
+    }
+    let (frames, summary) = done?;
+    Ok(Encoded {
+        files: summary.files,
+        bytes: summary.bytes,
+        frames,
+        seconds: frames * u64::from(job.hold) / u64::from(job.fps),
+        videos: volumes.made.into_iter().map(|(_, place)| place).collect(),
+        skipped: summary.skipped,
+    })
+}
+
+fn draw(
+    ffmpeg: &OsStr,
+    job: &EncodeJob,
+    volumes: &mut Volumes,
+    encryptor: age::Encryptor,
+    params: EncodeParams,
+    meter: &Meter,
+) -> Result<(u64, Summary)> {
+    let (sealed_out, sealed_in) = pipe::pipe();
+    let input = job.input.as_path();
+
+    // One thread packs, compresses and encrypts; this one draws frames. The
+    // pipe between them keeps memory use flat and fails loudly if either
+    // side stops early.
+    let (drawn, sealed) = thread::scope(|scope| {
+        let sealing = scope.spawn(move || -> Result<Summary> {
+            let sealed = encryptor.wrap_output(sealed_out)?;
+            let mut packed = FrameEncoder::new(Counting::new(sealed));
+            let summary = pellicula_archive::pack(input, Metered { inner: &mut packed, meter })?;
+            packed.finish()?.pad()?.finish()?.close();
+            Ok(summary)
+        });
+        let drawn = (|| -> Result<u64> {
+            let mut encoder = StreamEncoder::new(sealed_in, params)?;
+            let mut video: Option<VideoWriter> = None;
+            let (mut frames, mut in_volume) = (0u64, 0u64);
+            while let Some(luma) = encoder.next_frame()? {
+                meter.check()?;
+                for _ in 0..job.hold {
+                    if volumes.limit.is_some_and(|limit| in_volume >= limit) {
+                        if let Some(full) = video.take() {
+                            full.finish()?;
+                        }
+                        in_volume = 0;
+                    }
+                    let writer = match &mut video {
+                        Some(writer) => writer,
+                        None => video.insert(VideoWriter::create(
+                            ffmpeg,
+                            &volumes.start()?,
+                            job.crf,
+                            job.fps,
+                        )?),
+                    };
+                    writer.write(&luma)?;
+                    in_volume += 1;
+                }
+                frames += 1;
+            }
+            video.context("nothing to encode")?.finish()?;
+            Ok(frames)
+        })();
+        let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the packing thread died")));
+        (drawn, sealed)
+    });
+
+    // Each side sees the other's failure as a broken pipe; report the cause.
+    match (drawn, sealed) {
+        (Ok(frames), Ok(summary)) => Ok((frames, summary)),
+        (Err(drawing), Ok(_)) => Err(drawing),
+        (Err(drawing), Err(_)) if !has_io_kind(&drawing, pipe::ABORTED) => Err(drawing),
+        (_, Err(sealing)) => Err(sealing.context("cannot pack the input")),
+    }
+}
+
+/// Counts what passes through into the meter.
+struct Metered<'a, W> {
+    inner: W,
+    meter: &'a Meter,
+}
+
+impl<W: Write> Write for Metered<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.meter.add(u64::try_from(n).unwrap_or(u64::MAX));
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Bytes of regular files under `path`, not following links, for progress.
+fn input_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    fs::read_dir(path).map_or(0, |entries| {
+        entries.filter_map(Result::ok).map(|entry| input_size(&entry.path())).sum()
+    })
+}
+
+/// Where a video goes: one file, or numbered volumes of limited length.
+/// Everything is written under temporary names until the whole run succeeds.
+struct Volumes {
+    output: PathBuf,
+    /// Video frames per volume.
+    limit: Option<u64>,
+    force: bool,
+    /// Temporary and final name of every volume started.
+    made: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Volumes {
+    /// Start the next volume and return the temporary path to write it to.
+    fn start(&mut self) -> Result<PathBuf> {
+        let place = if self.limit.is_some() {
+            volume_name(&self.output, self.made.len() + 1)
+        } else {
+            self.output.clone()
+        };
+        ensure!(
+            self.force || !place.exists(),
+            "{} exists; pass --force to replace it",
+            place.display()
+        );
+        let partial = partial_of(&place)?;
+        remove(&partial);
+        self.made.push((partial.clone(), place));
+        Ok(partial)
+    }
+
+    fn commit(&self) -> Result<()> {
+        for (partial, place) in &self.made {
+            fs::rename(partial, place)
+                .with_context(|| format!("cannot write {}", place.display()))?;
+        }
+        Ok(())
+    }
+
+    fn discard(&self) {
+        for (partial, _) in &self.made {
+            remove(partial);
+        }
+    }
+}
+
+/// Name of volume `number` of `output`: `name.001.mp4` for `name.mp4`.
+#[must_use]
+pub fn volume_name(output: &Path, number: usize) -> PathBuf {
+    let kind = output.extension().and_then(OsStr::to_str);
+    output.with_extension(
+        kind.map_or_else(|| format!("{number:03}"), |kind| format!("{number:03}.{kind}")),
+    )
+}
+
+fn partial_of(output: &Path) -> Result<PathBuf> {
+    let mut name = output.file_name().context("output has no name")?.to_os_string();
+    name.push(".partial");
+    Ok(output.with_file_name(name))
+}
+
+/// Run `work` against a temporary neighbour of `output` and move it into
+/// place only on success, so a failed run never leaves partial results under
+/// the final name.
+///
+/// # Errors
+///
+/// What `work` returns, or a failure to move the result into place.
+pub fn into_place(output: &Path, work: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let partial = partial_of(output)?;
+    remove(&partial);
+    let result = work(&partial).and_then(|()| {
+        fs::rename(&partial, output).with_context(|| format!("cannot write {}", output.display()))
+    });
+    if result.is_err() {
+        remove(&partial);
+    }
+    result
+}
+
+/// Best-effort removal of a file or directory tree.
+fn remove(path: &Path) {
+    let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+}
+
+fn has_io_kind(error: &anyhow::Error, kind: io::ErrorKind) -> bool {
+    error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == kind))
+}
+
+/// What [`decode`] or [`list`] found.
+#[derive(Clone, Debug)]
+pub struct Recovered {
+    /// Files in the video.
+    pub files: u64,
+    /// Bytes of file content.
+    pub bytes: u64,
+    /// How the video held up.
+    pub stats: DecodeStats,
+}
+
+/// Recover and decrypt what `inputs` store into the new directory `output`.
+/// Progress is counted in video frames.
+///
+/// # Errors
+///
+/// When `output` exists, the video is damaged beyond repair or was
+/// modified, the key is wrong, more than `max_bytes` would be written, or
+/// the meter is cancelled. Nothing is left at `output` then.
+pub fn decode(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    output: &Path,
+    identities: &[Box<dyn age::Identity>],
+    max_bytes: u64,
+    meter: &Meter,
+) -> Result<Recovered> {
+    ensure!(!output.exists(), "{} already exists", output.display());
+    let mut recovered = None;
+    into_place(output, |partial| {
+        let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
+        let mut unpacked = Unpadded::new(open(&mut source, identities)?);
+        // Every chunk is authenticated before it reaches the unpacker; the
+        // last one also proves that nothing was cut off.
+        let summary =
+            pellicula_archive::unpack(&mut unpacked, partial, max_bytes).map_err(explain)?;
+        drop(unpacked);
+        let stats = source.finish()?;
+        recovered = Some(Recovered { files: summary.files, bytes: summary.bytes, stats });
+        Ok(())
+    })?;
+    recovered.context("nothing was recovered")
+}
+
+/// Call `visit` with the path and size (`None` for a directory) of every
+/// entry `inputs` store, without extracting anything.
+///
+/// # Errors
+///
+/// As for [`decode`].
+pub fn list(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    identities: &[Box<dyn age::Identity>],
+    meter: &Meter,
+    visit: impl FnMut(&str, Option<u64>),
+) -> Result<Recovered> {
+    let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
+    let mut unpacked = Unpadded::new(open(&mut source, identities)?);
+    let summary = pellicula_archive::list(&mut unpacked, visit).map_err(explain)?;
+    drop(unpacked);
+    let stats = source.finish()?;
+    Ok(Recovered { files: summary.files, bytes: summary.bytes, stats })
+}
+
+fn open<'a>(
+    source: &'a mut VideoSource<'_>,
+    identities: &[Box<dyn age::Identity>],
+) -> Result<impl io::Read + 'a> {
+    let decryptor = age::Decryptor::new(source).map_err(|e| unwrap_io(e, "not decryptable"))?;
+    decryptor
+        .decrypt(identities.iter().map(|identity| &**identity))
+        .map_err(|e| unwrap_io(e, "cannot decrypt"))
+}
+
+/// What [`verify`] found.
+#[derive(Clone, Debug)]
+pub struct Health {
+    /// Encrypted bytes the video carries.
+    pub bytes: u64,
+    /// How the video held up.
+    pub stats: DecodeStats,
+}
+
+impl Health {
+    /// More than half of the protection of some group is used up: the video
+    /// still decodes, but one more round of damage may make it unreadable.
+    #[must_use]
+    pub fn is_worn(&self) -> bool {
+        self.stats.worst_group_missing * 2 > u32::from(self.stats.group_parity)
+    }
+}
+
+/// Check that `inputs` decode completely, without a key.
+///
+/// # Errors
+///
+/// When the stream cannot be recovered, or the meter is cancelled.
+pub fn verify(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> Result<Health> {
+    let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
+    let bytes = io::copy(&mut source, &mut io::sink())?;
+    let stats = source.finish()?;
+    Ok(Health { bytes, stats })
+}
+
+/// Download the video at `url` (`https://` only) to the new file `output`
+/// with yt-dlp, at most `height` pixels high.
+///
+/// # Errors
+///
+/// When `output` exists, the address is refused or yt-dlp fails.
+pub fn fetch(yt_dlp: &OsStr, url: &str, output: &Path, height: u16) -> Result<()> {
+    ensure!(!output.exists(), "{} already exists", output.display());
+    crate::fetch::fetch(yt_dlp, url, output, height)
+}
+
+/// Mark failures that come from the stored stream, not from this machine.
+fn explain(error: ArchiveError) -> anyhow::Error {
+    let stream_fault = matches!(&error, ArchiveError::Malformed(_))
+        || matches!(&error, ArchiveError::Io { what, .. } if what == "cannot read the archive");
+    let error = anyhow::Error::new(error);
+    if is_cancelled(&error) {
+        anyhow::Error::new(Cancelled)
+    } else if stream_fault {
+        error.context("the data is damaged or was modified")
+    } else {
+        error
+    }
+}
+
+/// age wraps failures of the underlying reader; show those as they are,
+/// since "the video is damaged" is not a decryption problem.
+fn unwrap_io(error: age::DecryptError, what: &'static str) -> anyhow::Error {
+    match error {
+        age::DecryptError::Io(e) => anyhow::Error::new(e),
+        other => anyhow::Error::new(other).context(what),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes_are_numbered_before_the_extension() {
+        assert_eq!(volume_name(Path::new("a/v.mp4"), 2), Path::new("a/v.002.mp4"));
+        assert_eq!(volume_name(Path::new("v"), 12), Path::new("v.012"));
+    }
+
+    #[test]
+    fn presets_and_splitting_set_the_video_timing() {
+        let mut job = EncodeJob::new("in".into(), "out.mp4".into(), Preset::Max);
+        assert_eq!((job.cell, job.hold, job.fps), (4, 1, 60));
+        job.split_every(10);
+        assert_eq!(job.volume_frames, Some(36_000));
+        assert_eq!(Preset::default(), Preset::Fast);
+        assert_eq!(Preset::Safe.settings(), (8, 3, 30));
+        assert_eq!(Preset::Balanced.settings(), (8, 1, 30));
+    }
+
+    #[test]
+    fn input_size_counts_regular_files_only() {
+        let dir = std::env::temp_dir().join(format!("pellicula-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a"), [0u8; 10]).unwrap();
+        fs::write(dir.join("sub/b"), [0u8; 5]).unwrap();
+        assert_eq!(input_size(&dir), 15);
+        assert_eq!(input_size(&dir.join("a")), 10);
+        assert_eq!(input_size(&dir.join("missing")), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn worn_means_more_than_half_of_the_parity_is_used() {
+        let health = |missing| Health {
+            bytes: 0,
+            stats: DecodeStats {
+                worst_group_missing: missing,
+                group_parity: 32,
+                ..DecodeStats::default()
+            },
+        };
+        assert!(!health(16).is_worn());
+        assert!(health(17).is_worn());
+    }
+}

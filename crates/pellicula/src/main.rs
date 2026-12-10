@@ -1,31 +1,20 @@
-//! Command-line front end.
+//! Command-line front end. Run without arguments, it asks what to do.
 
-mod calibrate;
-mod fetch;
-mod ffmpeg;
-mod keys;
-mod padding;
-mod pipe;
-mod sandbox;
-mod source;
+mod secrets;
+mod wizard;
 
 use std::ffi::OsString;
-use std::fs;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::thread;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use clap::{Parser, Subcommand, ValueEnum};
-use lz4_flex::frame::FrameEncoder;
-use pellicula_archive::{ArchiveError, Summary};
-use pellicula_codec::{DecodeStats, EncodeParams, Layout, StreamEncoder};
+use anyhow::{Result, bail};
+use clap::{CommandFactory, Parser, Subcommand};
+use pellicula::calibrate;
+use pellicula::ops::{self, DecodeStats, EncodeJob, Preset};
+use pellicula::{Meter, keys, sandbox};
 
-use crate::ffmpeg::VideoWriter;
-use crate::keys::{OpenArgs, SealArgs};
-use crate::padding::{Counting, Unpadded};
-use crate::source::VideoSource;
+use crate::secrets::{OpenArgs, SealArgs};
 
 #[derive(Parser)]
 #[command(version, about, propagate_version = true)]
@@ -124,22 +113,6 @@ enum Command {
         #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
         yt_dlp: OsString,
     },
-    /// Run a program confined; used internally to start `FFmpeg`.
-    #[command(hide = true)]
-    SandboxExec {
-        /// Fail if the rules cannot be enforced.
-        #[arg(long)]
-        require: bool,
-        /// File the program may read.
-        #[arg(long)]
-        read: Vec<PathBuf>,
-        /// Existing file the program may overwrite.
-        #[arg(long)]
-        write: Vec<PathBuf>,
-        /// Program and its arguments.
-        #[arg(last = true, required = true)]
-        command: Vec<OsString>,
-    },
     /// Find the fastest settings a video host leaves readable.
     Calibrate {
         #[command(subcommand)]
@@ -159,6 +132,12 @@ enum Command {
         /// Video to check, or all volumes of one in order.
         #[arg(required = true, value_name = "VIDEO")]
         inputs: Vec<PathBuf>,
+    },
+    /// Ask step by step what to do (what running without arguments does).
+    Wizard {
+        /// yt-dlp program to run for downloads.
+        #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
+        yt_dlp: OsString,
     },
 }
 
@@ -188,33 +167,8 @@ enum Calibrate {
     },
 }
 
-/// Ready-made settings. Faster ones need the host to keep a higher bitrate.
-#[derive(Clone, Copy, ValueEnum)]
-enum Preset {
-    /// About 29 kB/s; survives roughly 1.1 Mbit/s.
-    Safe,
-    /// About 88 kB/s; survives roughly 2.7 Mbit/s.
-    Balanced,
-    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which `YouTube` was seen
-    /// to give 1080p video of this kind.
-    Fast,
-    /// About 700 kB/s at 60 frames per second; needs roughly 21 Mbit/s.
-    Max,
-}
-
-impl Preset {
-    /// Cell edge, hold and frames per second.
-    fn settings(self) -> (u8, u8, u8) {
-        match self {
-            Self::Safe => (8, 3, 30),
-            Self::Balanced => (8, 1, 30),
-            Self::Fast => (4, 1, 30),
-            Self::Max => (4, 1, 60),
-        }
-    }
-}
-
 fn parse_cell(text: &str) -> Result<u8, String> {
+    use pellicula_codec::Layout;
     text.parse()
         .ok()
         .filter(|&cell| Layout::from_profile(cell).is_some())
@@ -222,15 +176,27 @@ fn parse_cell(text: &str) -> Result<u8, String> {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = sandbox::helper() {
+        return code;
+    }
+    // Started with no arguments, as a double click does: ask what to do.
+    if std::env::args_os().len() == 1 {
+        if !io::stdin().is_terminal() {
+            let _ = Cli::command().print_help();
+            return ExitCode::FAILURE;
+        }
+        return report(wizard::run_on_terminal(
+            &OsString::from("ffmpeg"),
+            &OsString::from("yt-dlp"),
+        ));
+    }
     let cli = Cli::parse();
     sandbox::set_mode(cli.sandbox);
-    if let Command::SandboxExec { require, read, write, command } = &cli.command {
-        return sandbox::enter(*require, read, write, command).unwrap_or_else(|error| {
-            let _ = writeln!(io::stderr(), "error: {error:#}");
-            ExitCode::from(127)
-        });
-    }
-    match run(cli) {
+    report(run(cli))
+}
+
+fn report(result: Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Nothing useful can be done if stderr itself is gone.
@@ -241,11 +207,13 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let ffmpeg = cli.ffmpeg;
+    let meter = Meter::new();
+    let mut out = io::stdout().lock();
     match cli.command {
         Command::Keygen { output } => {
             let public = keys::generate(&output)?;
-            writeln!(io::stdout(), "public key: {public}")?;
-            Ok(())
+            writeln!(out, "public key: {public}")?;
         }
         Command::Encode {
             input,
@@ -262,303 +230,88 @@ fn run(cli: Cli) -> Result<()> {
             crf,
             force,
         } => {
-            ensure!(
-                usize::from(group_data) + usize::from(group_parity) <= 255,
-                "a group can have at most 255 frames in total"
-            );
-            let (preset_cell, preset_hold, preset_fps) = preset.settings();
-            let layout = Layout::from_profile(cell.unwrap_or(preset_cell))
-                .context("unsupported cell size")?;
-            let timing =
-                Timing { hold: hold.unwrap_or(preset_hold), fps: fps.unwrap_or(preset_fps) };
-            let mut stream_id = [0u8; 8];
-            getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
-            let params = EncodeParams { layout, group_data, group_parity, stream_id };
-            let encryptor = seal.encryptor()?;
-            let limit = volume_minutes
-                .map(|m| u64::from(m) * 60 * u64::from(timing.fps))
-                .or(volume_frames.filter(|&frames| frames > 0));
-            let mut volumes = Volumes { output, limit, force, made: Vec::new() };
-            let done = encode(&cli.ffmpeg, &input, &mut volumes, encryptor, params, timing, crf)
-                .and_then(|report| volumes.commit().map(|()| report));
-            match done {
-                Ok(report) => Ok(writeln!(io::stdout(), "{report}")?),
-                Err(error) => {
-                    volumes.discard();
-                    Err(error)
-                }
+            let mut job = EncodeJob::new(input, output, preset);
+            job.cell = cell.unwrap_or(job.cell);
+            job.hold = hold.unwrap_or(job.hold);
+            job.fps = fps.unwrap_or(job.fps);
+            if let Some(minutes) = volume_minutes {
+                job.split_every(minutes);
             }
+            job.volume_frames = job.volume_frames.or(volume_frames);
+            (job.group_data, job.group_parity, job.crf, job.force) =
+                (group_data, group_parity, crf, force);
+            let encoded = ops::encode(&ffmpeg, &job, seal.encryptor()?, &meter)?;
+            for path in &encoded.skipped {
+                writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
+            }
+            let files = match encoded.videos.len() {
+                1 => String::new(),
+                count => format!(" in {count} files"),
+            };
+            writeln!(
+                out,
+                "{} files, {} bytes -> {} data frames, {} s of video{files}\n\
+                 after uploading, run `pellicula verify` on the host's copy before deleting anything",
+                encoded.files, encoded.bytes, encoded.frames, encoded.seconds
+            )?;
         }
         Command::Fetch { url, output, height, yt_dlp } => {
-            ensure!(!output.exists(), "{} already exists", output.display());
-            fetch::fetch(&yt_dlp, &url, &output, height)
+            ops::fetch(&yt_dlp, &url, &output, height)?;
         }
         Command::Decode { inputs, output, open, max_size } => {
-            ensure!(!output.exists(), "{} already exists", output.display());
             let identities = open.identities()?;
             let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
-            into_place(&output, |partial| decode(&cli.ffmpeg, &inputs, partial, &identities, limit))
+            let found = ops::decode(&ffmpeg, &inputs, &output, &identities, limit, &meter)?;
+            report_damage(&found.stats)?;
+            writeln!(
+                out,
+                "{} files, {} bytes recovered from {} video frames",
+                found.files, found.bytes, found.stats.video_frames
+            )?;
         }
         Command::Calibrate { step: Calibrate::Make { output, seconds, fps, crf } } => {
-            ensure!(!output.exists(), "{} already exists", output.display());
-            let mut report = String::new();
-            into_place(&output, |partial| {
-                report = calibrate::make(&cli.ffmpeg, partial, seconds, fps, crf)?;
+            anyhow::ensure!(!output.exists(), "{} already exists", output.display());
+            let mut said = String::new();
+            ops::into_place(&output, |partial| {
+                said = calibrate::make(&ffmpeg, partial, seconds, fps, crf)?;
                 Ok(())
             })?;
-            calibrate::say(&report)
+            writeln!(out, "{said}")?;
         }
         Command::Calibrate { step: Calibrate::Read { input, fps } } => {
-            calibrate::say(&calibrate::read(&cli.ffmpeg, &input, fps)?)
+            writeln!(out, "{}", calibrate::read(&ffmpeg, &input, fps)?)?;
         }
-        Command::SandboxExec { .. } => bail!("handled before this point"),
-        Command::List { inputs, open } => list(&cli.ffmpeg, &inputs, &open.identities()?),
-        Command::Verify { inputs } => verify(&cli.ffmpeg, &inputs),
-    }
-}
-
-/// Where a video goes: one file, or numbered volumes of limited length.
-/// Everything is written under temporary names until the whole run succeeds.
-struct Volumes {
-    output: PathBuf,
-    /// Video frames per volume.
-    limit: Option<u64>,
-    force: bool,
-    /// Temporary and final name of every volume started.
-    made: Vec<(PathBuf, PathBuf)>,
-}
-
-impl Volumes {
-    /// Start the next volume and return the temporary path to write it to.
-    fn start(&mut self) -> Result<PathBuf> {
-        let place = if self.limit.is_some() {
-            let number = self.made.len() + 1;
-            let kind = self.output.extension().and_then(|e| e.to_str());
-            self.output.with_extension(
-                kind.map_or_else(|| format!("{number:03}"), |kind| format!("{number:03}.{kind}")),
-            )
-        } else {
-            self.output.clone()
-        };
-        ensure!(
-            self.force || !place.exists(),
-            "{} exists; pass --force to replace it",
-            place.display()
-        );
-        let mut name = place.file_name().context("output has no name")?.to_os_string();
-        name.push(".partial");
-        let partial = place.with_file_name(name);
-        remove(&partial);
-        self.made.push((partial.clone(), place));
-        Ok(partial)
-    }
-
-    fn commit(&self) -> Result<()> {
-        for (partial, place) in &self.made {
-            fs::rename(partial, place)
-                .with_context(|| format!("cannot write {}", place.display()))?;
-        }
-        Ok(())
-    }
-
-    fn discard(&self) {
-        for (partial, _) in &self.made {
-            remove(partial);
-        }
-    }
-}
-
-/// How data frames are spread over video frames.
-#[derive(Clone, Copy)]
-struct Timing {
-    hold: u8,
-    fps: u8,
-}
-
-/// Run `work` against a temporary neighbour of `output` and move it into
-/// place only on success, so a failed run never leaves partial results under
-/// the final name.
-fn into_place(output: &Path, work: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    let mut name = output.file_name().context("output has no name")?.to_os_string();
-    name.push(".partial");
-    let partial = output.with_file_name(name);
-    remove(&partial);
-    let result = work(&partial).and_then(|()| {
-        fs::rename(&partial, output).with_context(|| format!("cannot write {}", output.display()))
-    });
-    if result.is_err() {
-        remove(&partial);
-    }
-    result
-}
-
-/// Best-effort removal of a file or directory tree.
-fn remove(path: &Path) {
-    let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-}
-
-fn has_io_kind(error: &anyhow::Error, kind: io::ErrorKind) -> bool {
-    error.chain().any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == kind))
-}
-
-fn encode(
-    ffmpeg: &OsString,
-    input: &Path,
-    volumes: &mut Volumes,
-    encryptor: age::Encryptor,
-    params: EncodeParams,
-    timing: Timing,
-    crf: u8,
-) -> Result<String> {
-    ensure!(input.exists(), "{} does not exist", input.display());
-    let (sealed_out, sealed_in) = pipe::pipe();
-
-    // One thread packs, compresses and encrypts; this one draws frames. The
-    // pipe between them keeps memory use flat and fails loudly if either
-    // side stops early.
-    let (drawn, sealed) = thread::scope(|scope| {
-        let sealing = scope.spawn(move || -> Result<Summary> {
-            let sealed = encryptor.wrap_output(sealed_out)?;
-            let mut packed = FrameEncoder::new(Counting::new(sealed));
-            let summary = pellicula_archive::pack(input, &mut packed)?;
-            packed.finish()?.pad()?.finish()?.close();
-            Ok(summary)
-        });
-        let drawn = (|| -> Result<u64> {
-            let mut encoder = StreamEncoder::new(sealed_in, params)?;
-            let mut video: Option<VideoWriter> = None;
-            let (mut frames, mut in_volume) = (0u64, 0u64);
-            while let Some(luma) = encoder.next_frame()? {
-                for _ in 0..timing.hold {
-                    if volumes.limit.is_some_and(|limit| in_volume >= limit) {
-                        if let Some(full) = video.take() {
-                            full.finish()?;
-                        }
-                        in_volume = 0;
-                    }
-                    let writer = match &mut video {
-                        Some(writer) => writer,
-                        None => video.insert(VideoWriter::create(
-                            ffmpeg,
-                            &volumes.start()?,
-                            crf,
-                            timing.fps,
-                        )?),
-                    };
-                    writer.write(&luma)?;
-                    in_volume += 1;
+        Command::List { inputs, open } => {
+            let identities = open.identities()?;
+            let mut printed = Ok(());
+            let found = ops::list(&ffmpeg, &inputs, &identities, &meter, |path, size| {
+                let line = match size {
+                    Some(size) => writeln!(out, "{size:>14}  {path}"),
+                    None => writeln!(out, "{:>14}  {path}/", "-"),
+                };
+                if printed.is_ok() {
+                    printed = line;
                 }
-                frames += 1;
-            }
-            video.context("nothing to encode")?.finish()?;
-            Ok(frames)
-        })();
-        let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the packing thread died")));
-        (drawn, sealed)
-    });
-
-    // Each side sees the other's failure as a broken pipe; report the cause.
-    let (frames, summary) = match (drawn, sealed) {
-        (Ok(frames), Ok(summary)) => (frames, summary),
-        (Err(drawing), Ok(_)) => return Err(drawing),
-        (Err(drawing), Err(_)) if !has_io_kind(&drawing, pipe::ABORTED) => return Err(drawing),
-        (_, Err(sealing)) => return Err(sealing.context("cannot pack the input")),
-    };
-    for path in &summary.skipped {
-        writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
-    }
-    let seconds = frames * u64::from(timing.hold) / u64::from(timing.fps);
-    let files = match volumes.made.len() {
-        1 => String::new(),
-        count => format!(" in {count} files"),
-    };
-    Ok(format!(
-        "{} files, {} bytes -> {frames} data frames, {seconds} s of video{files}\n\
-         after uploading, run `pellicula verify` on the host's copy before deleting anything",
-        summary.files, summary.bytes
-    ))
-}
-
-/// Mark failures that come from the stored stream, not from this machine.
-fn explain(error: ArchiveError) -> anyhow::Error {
-    let stream_fault = matches!(&error, ArchiveError::Malformed(_))
-        || matches!(&error, ArchiveError::Io { what, .. } if what == "cannot read the archive");
-    let error = anyhow::Error::new(error);
-    if stream_fault { error.context("the data is damaged or was modified") } else { error }
-}
-
-fn decode(
-    ffmpeg: &OsString,
-    inputs: &[PathBuf],
-    output: &Path,
-    identities: &[Box<dyn age::Identity>],
-    limit: u64,
-) -> Result<()> {
-    let mut source = VideoSource::open(ffmpeg, inputs)?;
-    let decryptor =
-        age::Decryptor::new(&mut source).map_err(|e| unwrap_io(e, "not decryptable"))?;
-    let plain = decryptor
-        .decrypt(identities.iter().map(|identity| &**identity))
-        .map_err(|e| unwrap_io(e, "cannot decrypt"))?;
-
-    // Every chunk is authenticated before it reaches the unpacker; the last
-    // one also proves that nothing was cut off.
-    let mut unpacked = Unpadded::new(plain);
-    let summary = pellicula_archive::unpack(&mut unpacked, output, limit).map_err(explain)?;
-    drop(unpacked);
-    let stats = source.finish()?;
-
-    report_damage(&stats)?;
-    writeln!(
-        io::stdout(),
-        "{} files, {} bytes recovered from {} video frames",
-        summary.files,
-        summary.bytes,
-        stats.video_frames
-    )?;
-    Ok(())
-}
-
-fn list(
-    ffmpeg: &OsString,
-    inputs: &[PathBuf],
-    identities: &[Box<dyn age::Identity>],
-) -> Result<()> {
-    let mut source = VideoSource::open(ffmpeg, inputs)?;
-    let decryptor =
-        age::Decryptor::new(&mut source).map_err(|e| unwrap_io(e, "not decryptable"))?;
-    let plain = decryptor
-        .decrypt(identities.iter().map(|identity| &**identity))
-        .map_err(|e| unwrap_io(e, "cannot decrypt"))?;
-
-    let mut out = io::stdout().lock();
-    let mut printed = Ok(());
-    let mut unpacked = Unpadded::new(plain);
-    let summary = pellicula_archive::list(&mut unpacked, |path, size| {
-        let line = match size {
-            Some(size) => writeln!(out, "{size:>14}  {path}"),
-            None => writeln!(out, "{:>14}  {path}/", "-"),
-        };
-        if printed.is_ok() {
-            printed = line;
+            })?;
+            printed?;
+            report_damage(&found.stats)?;
+            writeln!(out, "{} files, {} bytes", found.files, found.bytes)?;
         }
-    })
-    .map_err(explain)?;
-    printed?;
-    drop(unpacked);
-    let stats = source.finish()?;
-    report_damage(&stats)?;
-    writeln!(out, "{} files, {} bytes", summary.files, summary.bytes)?;
+        Command::Verify { inputs } => {
+            show_health(&mut out, &ops::verify(&ffmpeg, &inputs, &meter)?)?;
+        }
+        Command::Wizard { yt_dlp } => {
+            drop(out);
+            return wizard::run_on_terminal(&ffmpeg, &yt_dlp);
+        }
+    }
     Ok(())
 }
 
-fn verify(ffmpeg: &OsString, inputs: &[PathBuf]) -> Result<()> {
-    let mut source = VideoSource::open(ffmpeg, inputs)?;
-    let bytes = io::copy(&mut source, &mut io::sink())?;
-    let stats = source.finish()?;
-    let parity = u32::from(stats.group_parity);
-    let mut out = io::stdout();
-    writeln!(out, "stream      complete, {bytes} encrypted bytes")?;
+fn show_health(out: &mut impl Write, health: &ops::Health) -> Result<()> {
+    let stats = &health.stats;
+    let parity = stats.group_parity;
+    writeln!(out, "stream      complete, {} encrypted bytes", health.bytes)?;
     writeln!(
         out,
         "layout      {} px cells, groups of {} data + {parity} parity frames",
@@ -573,7 +326,7 @@ fn verify(ffmpeg: &OsString, inputs: &[PathBuf]) -> Result<()> {
         stats.rebuilt_frames
     )?;
     writeln!(out, "worst group missing {} of the {parity} it can lose", stats.worst_group_missing)?;
-    if stats.worst_group_missing * 2 > parity {
+    if health.is_worn() {
         bail!("decodable, but more than half of the protection is used up; keep another copy");
     }
     writeln!(out, "ok")?;
@@ -592,13 +345,4 @@ fn report_damage(stats: &DecodeStats) -> Result<()> {
         )?;
     }
     Ok(())
-}
-
-/// age wraps failures of the underlying reader; show those as they are,
-/// since "the video is damaged" is not a decryption problem.
-fn unwrap_io(error: age::DecryptError, what: &'static str) -> anyhow::Error {
-    match error {
-        age::DecryptError::Io(e) => anyhow::Error::new(e),
-        other => anyhow::Error::new(other).context(what),
-    }
 }

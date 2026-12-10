@@ -61,6 +61,12 @@ with `pellicula fetch`. YouTube served H.264 at 10.7 Mbit/s. Of its
 a single sample; a longer upload may be treated differently, so run the steps
 above on your own upload.
 
+**YouTube, a Pellicula video (2026-12-08).** About 300 kB encoded with the
+`fast` preset (55 frames, under two seconds), uploaded unlisted and
+downloaded with `pellicula fetch`: H.264 1080p at 30 frames per second and
+11.5 Mbit/s. `verify` read all 55 frames cleanly, with none rebuilt, and the
+files decoded byte for byte. Long videos are still untested.
+
 **Local re-encodes** with FFmpeg 9.0.1 (x264), 18-second clips:
 
 | Preset | Re-encode | Result |
@@ -76,4 +82,3 @@ The step from working to failing is abrupt: below the limit whole frames
 are lost at once, and reading cells more cleverly (trust hints) recovers
 only a few of them.
 
-No video made by Pellicula has been uploaded to a real host yet.

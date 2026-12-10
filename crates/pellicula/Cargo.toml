@@ -7,15 +7,25 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+name = "pellicula"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pellicula"
+path = "src/main.rs"
+doc = false
+
 [dependencies]
 age = "0.12.1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.3"
 lz4_flex = "0.14.2"
-pellicula-archive = { version = "0.3.0", path = "../pellicula-archive" }
-pellicula-codec = { path = "../pellicula-codec", version = "0.3.0" }
+pellicula-archive = { version = "0.4.0", path = "../pellicula-archive" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.4.0" }
 rpassword = "7.5.5"
+sys-locale = "0.3.2"
 
 [lints]
 workspace = true
@@ -23,7 +33,7 @@ workspace = true
 [dev-dependencies]
 age = "0.12.1"
 lz4_flex = "0.14.2"
-pellicula-codec = { path = "../pellicula-codec", version = "0.3.0" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.4.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

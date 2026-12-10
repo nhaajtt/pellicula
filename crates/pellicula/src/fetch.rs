@@ -4,10 +4,13 @@
 //! so that it does exactly what is asked here and nothing else.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
+
+use crate::sandbox;
 
 /// Arguments for one download: the video-only stream of the wanted height
 /// with the highest bitrate, or the closest below it.
@@ -28,17 +31,27 @@ fn arguments(url: &str, output: &Path, height: u16) -> Result<Vec<OsString>> {
 
 /// Download the video at `url` to `output`.
 pub(crate) fn fetch(program: &OsStr, url: &str, output: &Path, height: u16) -> Result<()> {
-    let status = Command::new(program)
-        .args(arguments(url, output, height)?)
-        .status()
-        .with_context(|| {
-            format!(
-                "cannot run {}; install yt-dlp or pass --yt-dlp <path>",
-                Path::new(program).display()
-            )
-        })?;
+    let mut cmd = Command::new(program);
+    cmd.args(arguments(url, output, height)?).stdin(Stdio::null());
+    // Without a console nobody sees yt-dlp's messages; keep them for errors.
+    let hidden = sandbox::windows_hidden();
+    if hidden {
+        sandbox::quiet(&mut cmd).stdout(Stdio::null()).stderr(Stdio::piped());
+    }
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "cannot run {}; install yt-dlp or pass --yt-dlp <path>",
+            Path::new(program).display()
+        )
+    })?;
+    let mut said = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(64 * 1024).read_to_string(&mut said);
+    }
+    let status = child.wait().context("waiting for yt-dlp")?;
     if !status.success() {
-        bail!("yt-dlp failed ({status})");
+        let last = said.lines().rev().find(|l| l.starts_with("ERROR")).unwrap_or_default();
+        bail!("yt-dlp failed ({status}) {last}");
     }
     ensure!(output.is_file(), "yt-dlp reported success but wrote no file");
     Ok(())

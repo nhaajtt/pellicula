@@ -15,6 +15,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use anyhow::Context;
@@ -24,8 +25,8 @@ use anyhow::bail;
 use clap::ValueEnum;
 
 /// Whether to confine `FFmpeg`.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Mode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Mode {
     /// Confine where the system supports it.
     Auto,
     /// Fail rather than run unconfined.
@@ -37,7 +38,7 @@ pub(crate) enum Mode {
 static MODE: OnceLock<Mode> = OnceLock::new();
 
 /// Choose the mode for this run. Only the first call counts.
-pub(crate) fn set_mode(mode: Mode) {
+pub fn set_mode(mode: Mode) {
     let _ = MODE.set(mode);
 }
 
@@ -54,12 +55,78 @@ pub(crate) enum Grant<'a> {
     Write(&'a Path),
 }
 
+static HIDE_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+/// Start helper programs without a console window of their own. For a
+/// program that has no console, such as the desktop app on Windows.
+pub fn hide_windows() {
+    HIDE_WINDOWS.store(true, Ordering::Relaxed);
+}
+
+/// Whether helper programs should run without a window.
+pub(crate) fn windows_hidden() -> bool {
+    HIDE_WINDOWS.load(Ordering::Relaxed)
+}
+
+/// Keep `cmd` from opening a console window when [`hide_windows`] was called.
+pub(crate) fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    if windows_hidden() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// A command that runs `program`, confined according to the current mode.
 pub(crate) fn command(program: &OsStr, grant: &Grant<'_>) -> Result<Command> {
-    match mode() {
-        Mode::Off => Ok(Command::new(program)),
-        mode => confined(program, grant, mode == Mode::Require),
+    let mut cmd = match mode() {
+        Mode::Off => Command::new(program),
+        mode => confined(program, grant, mode == Mode::Require)?,
+    };
+    quiet(&mut cmd);
+    Ok(cmd)
+}
+
+/// Arguments of the hidden `sandbox-exec` helper.
+#[derive(clap::Parser)]
+#[command(name = "sandbox-exec")]
+struct Helper {
+    /// Fail if the rules cannot be enforced.
+    #[arg(long)]
+    require: bool,
+    /// File the program may read.
+    #[arg(long)]
+    read: Vec<PathBuf>,
+    /// Existing file the program may overwrite.
+    #[arg(long)]
+    write: Vec<PathBuf>,
+    /// Program and its arguments.
+    #[arg(last = true, required = true)]
+    command: Vec<OsString>,
+}
+
+/// Every program that runs jobs must call this first thing in `main`: when
+/// this process was started as the confining helper (`sandbox-exec`), it
+/// confines itself, becomes `FFmpeg` and returns the exit code to use.
+/// Otherwise it returns `None` and does nothing.
+#[must_use]
+pub fn helper() -> Option<std::process::ExitCode> {
+    let mut args = std::env::args_os();
+    let me = args.next()?;
+    if args.next()? != "sandbox-exec" {
+        return None;
     }
+    let report = |error: &dyn std::fmt::Display| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "error: {error:#}");
+        std::process::ExitCode::from(127)
+    };
+    Some(match <Helper as clap::Parser>::try_parse_from(std::iter::once(me).chain(args)) {
+        Ok(h) => enter(h.require, &h.read, &h.write, &h.command).unwrap_or_else(|e| report(&e)),
+        Err(e) => report(&e),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -121,7 +188,7 @@ fn confined(program: &OsStr, _grant: &Grant<'_>, require: bool) -> Result<Comman
 
 /// Run `command` confined and exit with its status. This is what the hidden
 /// `sandbox-exec` subcommand does; on Linux it never returns on success.
-pub(crate) fn enter(
+fn enter(
     require: bool,
     read: &[PathBuf],
     write: &[PathBuf],

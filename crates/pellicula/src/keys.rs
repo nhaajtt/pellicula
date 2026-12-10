@@ -5,124 +5,93 @@
 //! environment, where other processes could see them.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use age::secrecy::{ExposeSecret, SecretString};
+use age::secrecy::ExposeSecret;
+pub use age::secrecy::SecretString;
+pub use age::x25519::Recipient;
+pub use age::{Encryptor, Identity};
 use anyhow::{Context, Result, bail, ensure};
-use clap::Args;
 
 /// Upper bound on the scrypt cost accepted when decrypting. The cost is read
 /// from the video, so without a bound a crafted video could keep the CPU
 /// busy for hours. 2^22 is four times what age writes today.
 const MAX_SCRYPT_LOG_N: u8 = 22;
 
-/// Who may decrypt what is being encoded. With none of these, a passphrase
-/// is asked for on the terminal.
-#[derive(Args)]
-#[group(required = false)]
-pub(crate) struct SealArgs {
-    /// Public key that may decrypt (age1...). May be given several times.
-    #[arg(short, long, value_name = "KEY", conflicts_with_all = ["passphrase", "passphrase_file"])]
-    recipient: Vec<age::x25519::Recipient>,
-    /// File of public keys, one per line, such as the `.pub` file written by
-    /// `keygen`. May be given several times.
-    #[arg(short = 'R', long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
-    recipients_file: Vec<PathBuf>,
-    /// Ask for a passphrase on the terminal (the default).
-    #[arg(long, conflicts_with = "passphrase_file")]
-    passphrase: bool,
-    /// Read the passphrase from the first line of a file.
-    #[arg(long, value_name = "FILE")]
-    passphrase_file: Option<PathBuf>,
+/// An encryptor that a passphrase opens.
+#[must_use]
+pub fn passphrase_encryptor(passphrase: SecretString) -> age::Encryptor {
+    age::Encryptor::with_user_passphrase(passphrase)
 }
 
-/// What to decrypt with. With none of these, a passphrase is asked for on
-/// the terminal.
-#[derive(Args)]
-#[group(required = false)]
-pub(crate) struct OpenArgs {
-    /// Key file made by `keygen`. May be given several times.
-    #[arg(short, long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
-    identity: Vec<PathBuf>,
-    /// Ask for the passphrase on the terminal (the default).
-    #[arg(long, conflicts_with = "passphrase_file")]
-    passphrase: bool,
-    /// Read the passphrase from the first line of a file.
-    #[arg(long, value_name = "FILE")]
-    passphrase_file: Option<PathBuf>,
+/// An encryptor that any of `keys` opens.
+///
+/// # Errors
+///
+/// When `keys` is empty.
+pub fn recipients_encryptor(keys: &[age::x25519::Recipient]) -> Result<age::Encryptor> {
+    let recipients = keys.iter().map(|r| -> &dyn age::Recipient { r });
+    age::Encryptor::with_recipients(recipients).context("no public keys given")
 }
 
-impl SealArgs {
-    pub(crate) fn encryptor(&self) -> Result<age::Encryptor> {
-        let mut keys = self.recipient.clone();
-        for path in &self.recipients_file {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("cannot read {}", path.display()))?;
-            let lines =
-                text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
-            let before = keys.len();
-            for line in lines {
-                let key = line.parse().map_err(|e: &str| {
-                    anyhow::anyhow!(
-                        "{} holds something that is not a public key: {e}",
-                        path.display()
-                    )
-                })?;
-                keys.push(key);
-            }
-            ensure!(keys.len() > before, "{} contains no public keys", path.display());
-        }
-        if !keys.is_empty() {
-            let recipients = keys.iter().map(|r| -> &dyn age::Recipient { r });
-            return age::Encryptor::with_recipients(recipients).context("invalid recipients");
-        }
-        let passphrase = if let Some(file) = &self.passphrase_file {
-            from_file(file)?
-        } else {
-            let first = prompt("Passphrase: ")?;
-            let second = prompt("Passphrase again: ")?;
-            ensure!(first.expose_secret() == second.expose_secret(), "passphrases differ");
-            first
-        };
-        Ok(age::Encryptor::with_user_passphrase(passphrase))
+/// Public keys from a file, one per line, such as the `.pub` file written by
+/// [`generate`]. Blank lines and lines starting with `#` are ignored.
+///
+/// # Errors
+///
+/// When the file cannot be read, holds something else or holds no key.
+pub fn read_recipients(path: &Path) -> Result<Vec<age::x25519::Recipient>> {
+    let text =
+        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let mut keys = Vec::new();
+    for line in lines {
+        let key = line.parse().map_err(|e: &str| {
+            anyhow::anyhow!("{} holds something that is not a public key: {e}", path.display())
+        })?;
+        keys.push(key);
     }
+    ensure!(!keys.is_empty(), "{} contains no public keys", path.display());
+    Ok(keys)
 }
 
-impl OpenArgs {
-    pub(crate) fn identities(&self) -> Result<Vec<Box<dyn age::Identity>>> {
-        if !self.identity.is_empty() {
-            let mut all: Vec<Box<dyn age::Identity>> = Vec::new();
-            for path in &self.identity {
-                let name = path.to_str().context("key file path is not valid Unicode")?;
-                let file = age::IdentityFile::from_file(name.to_owned())
-                    .with_context(|| format!("cannot read key file {}", path.display()))?;
-                let keys = file
-                    .into_identities()
-                    .with_context(|| format!("invalid key file {}", path.display()))?;
-                ensure!(!keys.is_empty(), "{} contains no keys", path.display());
-                all.extend(keys.into_iter().map(|key| -> Box<dyn age::Identity> { key }));
-            }
-            return Ok(all);
-        }
-        let passphrase = match &self.passphrase_file {
-            Some(file) => from_file(file)?,
-            None => prompt("Passphrase: ")?,
-        };
-        let mut identity = age::scrypt::Identity::new(passphrase);
-        identity.set_max_work_factor(MAX_SCRYPT_LOG_N);
-        Ok(vec![Box::new(identity)])
+/// What opens a video made with `passphrase`. The work the video may ask
+/// for is capped, so a crafted video cannot keep the CPU busy for hours.
+#[must_use]
+pub fn passphrase_identities(passphrase: SecretString) -> Vec<Box<dyn age::Identity>> {
+    let mut identity = age::scrypt::Identity::new(passphrase);
+    identity.set_max_work_factor(MAX_SCRYPT_LOG_N);
+    vec![Box::new(identity)]
+}
+
+/// The keys in key files made by [`generate`].
+///
+/// # Errors
+///
+/// When a file cannot be read or holds no key.
+pub fn read_identities(paths: &[PathBuf]) -> Result<Vec<Box<dyn age::Identity>>> {
+    let mut all: Vec<Box<dyn age::Identity>> = Vec::new();
+    for path in paths {
+        let name = path.to_str().context("key file path is not valid Unicode")?;
+        let file = age::IdentityFile::from_file(name.to_owned())
+            .with_context(|| format!("cannot read key file {}", path.display()))?;
+        let keys = file
+            .into_identities()
+            .with_context(|| format!("invalid key file {}", path.display()))?;
+        ensure!(!keys.is_empty(), "{} contains no keys", path.display());
+        all.extend(keys.into_iter().map(|key| -> Box<dyn age::Identity> { key }));
     }
+    Ok(all)
 }
 
-fn prompt(label: &str) -> Result<SecretString> {
-    ensure!(
-        io::stdin().is_terminal(),
-        "no terminal to ask for a passphrase; use --passphrase-file"
-    );
-    let text = rpassword::prompt_password(label).context("cannot read the passphrase")?;
-    ensure!(!text.is_empty(), "the passphrase is empty");
-    Ok(SecretString::from(text))
+/// The first line of a file, as a passphrase.
+///
+/// # Errors
+///
+/// When the file cannot be read or its first line is empty.
+pub fn read_passphrase(path: &Path) -> Result<SecretString> {
+    from_file(path)
 }
 
 fn from_file(path: &Path) -> Result<SecretString> {
@@ -135,7 +104,12 @@ fn from_file(path: &Path) -> Result<SecretString> {
 
 /// Create a new key file, and next to it a `.pub` file holding the public
 /// key. Returns the public key.
-pub(crate) fn generate(path: &Path) -> Result<String> {
+///
+/// # Errors
+///
+/// When either file exists or cannot be written. A key file is never
+/// overwritten.
+pub fn generate(path: &Path) -> Result<String> {
     let identity = age::x25519::Identity::generate();
     let public = identity.to_public().to_string();
     let mut public_name = path.file_name().context("key file has no name")?.to_os_string();
