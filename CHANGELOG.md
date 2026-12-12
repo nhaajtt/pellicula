@@ -8,6 +8,8 @@
 - The Windows installer downloads the missing programs itself instead of
   offering winget, which not every computer has.
 - `pellicula doctor` checks every part and stores and recovers a small file.
+- When FFmpeg fails, its own message is shown instead of "no pellicula data
+  found". FFmpeg 5.1 or newer is needed, and `doctor` says so.
 - The Windows programs start without the Visual C++ redistributable, and the
   Linux ones on older systems (glibc 2.35).
 

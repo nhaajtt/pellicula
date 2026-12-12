@@ -61,7 +61,9 @@ function Expand-Programs([string] $Archive, [string[]] $Names) {
 try {
     New-Item -ItemType Directory $scratch | Out-Null
 
+    # Version 5.1 or newer, with the encoder that makes the videos.
     if ((Get-Output ffmpeg '-hide_banner', '-encoders') -match 'libx264' -and
+        (Get-Output ffmpeg '-hide_banner', '-h', 'long') -match '-fps_mode' -and
         (Get-Output ffprobe '-version')) {
         'FFmpeg is already here.'
     } else {

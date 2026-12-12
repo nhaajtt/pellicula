@@ -608,6 +608,18 @@ fn the_desktop_app_is_only_started_from_beside_the_program() {
 }
 
 #[test]
+fn what_ffmpeg_says_about_an_unreadable_file_is_passed_on() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("unreadable");
+    let dir = scratch.0.as_path();
+    std::fs::write(dir.join("notes.mp4"), b"this is not a video").unwrap();
+    let said = fails(&["verify", "notes.mp4"], dir);
+    assert!(said.contains("FFmpeg could not read the video"), "{said}");
+}
+
+#[test]
 fn the_doctor_tries_everything_and_names_what_is_missing() {
     if !have_ffmpeg() {
         return;

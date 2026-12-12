@@ -43,7 +43,13 @@ pub fn examine(ffmpeg: &OsStr, yt_dlp: &OsStr) -> Vec<Finding> {
     let encoders = output(ffmpeg, &["-hide_banner", "-encoders"]).unwrap_or_default();
     let x264 = encoders.contains("libx264").then(|| "the encoder is there".to_owned());
     vec![
-        found("FFmpeg", version(ffmpeg, "-version", 2), "not found; nothing works without it"),
+        match version(ffmpeg, "-version", 2) {
+            Some(version) if !is_recent(ffmpeg) => {
+                let detail = format!("{version} is too old; 5.1 or newer is needed");
+                Finding { part: "FFmpeg", state: State::Bad, detail }
+            }
+            version => found("FFmpeg", version, "not found; nothing works without it"),
+        },
         found("libx264", x264, "FFmpeg was built without it, so videos cannot be made"),
         found(
             "ffprobe",
@@ -79,6 +85,11 @@ fn output(program: &OsStr, args: &[&str]) -> Option<String> {
     cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
     let out = sandbox::quiet(&mut cmd).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Whether FFmpeg has the newest option that is used, from version 5.1.
+fn is_recent(ffmpeg: &OsStr) -> bool {
+    output(ffmpeg, &["-hide_banner", "-h", "long"]).is_some_and(|help| help.contains("-fps_mode"))
 }
 
 /// Word number `word` of what `program` says about its version.

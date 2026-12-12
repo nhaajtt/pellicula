@@ -57,7 +57,7 @@ running them. Or build them:
     cargo install --locked --path crates/pellicula       # Rust 1.85 or newer
     cargo install --locked --path crates/pellicula-gui   # Rust 1.95 or newer
 
-A build of your own needs `ffmpeg` (and `yt-dlp` with `deno`, for downloads) on
+A build of your own needs `ffmpeg` 5.1 or newer (and `yt-dlp` with `deno`, for downloads) on
 the PATH or, for the app, in its folder. The command line also takes
 `--ffmpeg <path>`.
 

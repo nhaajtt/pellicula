@@ -69,23 +69,21 @@ impl<'m> VideoSource<'m> {
                 std::mem::swap(&mut self.ready, decoder.get_mut());
                 return Ok(true);
             }
-            let ended = self.video.take();
+            // Ask FFmpeg first: if it failed, a stream that looks incomplete
+            // is only a consequence.
+            if let Some(ended) = self.video.take() {
+                ended.finish().map_err(io::Error::other)?;
+            }
             if let Some(next) = self.rest.pop_front() {
-                if let Some(ended) = ended {
-                    ended.finish().map_err(io::Error::other)?;
-                }
                 self.video =
                     Some(VideoReader::open(&self.ffmpeg, &next).map_err(io::Error::other)?);
                 continue;
             }
-            // End of the last video: the stream must be complete, and FFmpeg content.
+            // End of the last video: the stream must be complete.
             if let Some(decoder) = self.decoder.take() {
                 let (rest, stats) = decoder.finish().map_err(io::Error::other)?;
                 self.ready = rest;
                 self.stats = Some(stats);
-            }
-            if let Some(ended) = ended {
-                ended.finish().map_err(io::Error::other)?;
             }
             return Ok(true);
         }

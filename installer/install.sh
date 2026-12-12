@@ -91,8 +91,10 @@ get_programs() {
     place "$scratch"/*"-$target/pellicula-gui" pellicula-gui
 }
 
+# FFmpeg 5.1 or newer, with the encoder that makes the videos.
 ffmpeg_works() {
-    has ffprobe && ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null
+    has ffprobe && ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null &&
+        ffmpeg -hide_banner -h long 2>/dev/null | grep -e -fps_mode >/dev/null
 }
 
 get_tools_macos() {
