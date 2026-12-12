@@ -11,23 +11,26 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use pellicula::keys::{self, Identity, Recipient, SecretString};
 
+use crate::help::KEYS;
+
 /// Who may decrypt what is being encoded. With none of these, a passphrase
 /// is asked for on the terminal.
 #[derive(Args)]
 #[group(required = false)]
 pub(crate) struct SealArgs {
     /// Public key that may decrypt (age1...). May be given several times.
-    #[arg(short, long, value_name = "KEY", conflicts_with_all = ["passphrase", "passphrase_file"])]
+    #[arg(short, long, value_name = "KEY", conflicts_with_all = ["passphrase", "passphrase_file"], help_heading = KEYS)]
     recipient: Vec<Recipient>,
     /// File of public keys, one per line, such as the `.pub` file written by
     /// `keygen`. May be given several times.
-    #[arg(short = 'R', long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
+    #[arg(short = 'R', long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"], help_heading = KEYS)]
     recipients_file: Vec<PathBuf>,
-    /// Ask for a passphrase on the terminal (the default).
-    #[arg(long, conflicts_with = "passphrase_file")]
+    /// Ask for a passphrase on the terminal (the default). It is never
+    /// taken from the command line, where other programs could see it.
+    #[arg(short, long, conflicts_with = "passphrase_file", help_heading = KEYS)]
     passphrase: bool,
     /// Read the passphrase from the first line of a file.
-    #[arg(long, value_name = "FILE")]
+    #[arg(short = 'P', long, value_name = "FILE", help_heading = KEYS)]
     passphrase_file: Option<PathBuf>,
 }
 
@@ -37,13 +40,14 @@ pub(crate) struct SealArgs {
 #[group(required = false)]
 pub(crate) struct OpenArgs {
     /// Key file made by `keygen`. May be given several times.
-    #[arg(short, long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"])]
+    #[arg(short, long, value_name = "FILE", conflicts_with_all = ["passphrase", "passphrase_file"], help_heading = KEYS)]
     identity: Vec<PathBuf>,
-    /// Ask for the passphrase on the terminal (the default).
-    #[arg(long, conflicts_with = "passphrase_file")]
+    /// Ask for the passphrase on the terminal (the default). It is never
+    /// taken from the command line, where other programs could see it.
+    #[arg(short, long, conflicts_with = "passphrase_file", help_heading = KEYS)]
     passphrase: bool,
     /// Read the passphrase from the first line of a file.
-    #[arg(long, value_name = "FILE")]
+    #[arg(short = 'P', long, value_name = "FILE", help_heading = KEYS)]
     passphrase_file: Option<PathBuf>,
 }
 

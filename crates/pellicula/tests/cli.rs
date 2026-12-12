@@ -572,3 +572,50 @@ fn a_modified_or_shortened_stream_is_rejected_and_writes_nothing() {
     fails(&["decode", "noise.mp4", "noise", "-i", "key.txt"], dir);
     assert_absent(dir, "noise");
 }
+
+#[test]
+fn help_is_shown_for_every_spelling_and_wrong_usage_exits_with_2() {
+    let scratch = Scratch::new("help");
+    let dir = scratch.0.as_path();
+    for flag in ["-h", "-help", "--help"] {
+        assert!(ok(&[flag], dir).contains("Examples:"), "{flag}");
+        for command in ["keygen", "encode", "decode", "fetch", "calibrate", "list", "verify"] {
+            let text = ok(&[command, flag], dir);
+            assert!(text.contains("Usage:") && text.contains("Examples:"), "{command} {flag}");
+        }
+    }
+    assert_eq!(pellicula(&["encode", "--no-such-option"], dir).status.code(), Some(2));
+    assert_eq!(pellicula(&["--sandbox", "off"], dir).status.code(), Some(2));
+    assert_eq!(pellicula(&["-i", "verify", "v.mp4"], dir).status.code(), Some(2));
+    assert_eq!(pellicula(&["verify", "missing.mp4"], dir).status.code(), Some(1));
+}
+
+#[test]
+fn the_desktop_app_is_only_started_from_beside_the_program() {
+    let scratch = Scratch::new("interface");
+    let dir = scratch.0.as_path();
+    // A copy on its own, so that no window opens during the tests.
+    let alone = dir.join(format!("pellicula{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_pellicula"), &alone).unwrap();
+    let out = Command::new(&alone).arg("-i").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("the desktop app is not here"), "{}", stderr(&out));
+}
+
+#[test]
+fn short_options_do_the_same_as_long_ones() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("short");
+    let dir = scratch.0.as_path();
+    std::fs::write(dir.join("note.txt"), b"short options").unwrap();
+    std::fs::write(dir.join("pass.txt"), "a long passphrase\n").unwrap();
+    let encode = ["encode", "note.txt", "v.mp4", "-s", "balanced", "-P", "pass.txt"];
+    ok(&encode, dir);
+    assert!(fails(&encode, dir).contains("--force"));
+    ok(&[&encode[..], &["-f"]].concat(), dir);
+    assert!(ok(&["list", "v.mp4", "-P", "pass.txt"], dir).contains("note.txt"));
+    ok(&["decode", "v.mp4", "out", "-P", "pass.txt", "-M", "1"], dir);
+    assert_eq!(std::fs::read(dir.join("out/note.txt")).unwrap(), b"short options");
+}

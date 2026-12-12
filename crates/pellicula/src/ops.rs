@@ -30,7 +30,7 @@ pub enum Preset {
     Safe,
     /// About 88 kB/s; survives roughly 2.7 Mbit/s.
     Balanced,
-    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which `YouTube` was seen
+    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which YouTube was seen
     /// to give 1080p video of this kind.
     #[default]
     Fast,
@@ -125,7 +125,7 @@ pub struct Encoded {
 ///
 /// # Errors
 ///
-/// When the input cannot be read, a video cannot be written, `FFmpeg` fails
+/// When the input cannot be read, a video cannot be written, FFmpeg fails
 /// or the meter is cancelled.
 pub fn encode(
     ffmpeg: &OsStr,

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `pellicula -i` (`--interface`) opens the desktop app.
+- Short options for everyday use: `-s` preset, `-m` volume minutes, `-f`
+  force, `-p` passphrase, `-P` passphrase file, `-M` size limit, `-H`
+  height. The long names still work.
+- `-h` groups key and advanced options, wraps to the terminal and ends with
+  examples for each command.
+
 ## 0.4.0
 
 - Desktop app, `pellicula-gui`: drag and drop, password or key file, a

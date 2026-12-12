@@ -5,7 +5,7 @@
 //! a [`Meter`] follows a running job and can stop it.
 //!
 //! A program using this crate must call [`sandbox::helper`] first thing in
-//! `main`, because confining `FFmpeg` starts the same program again.
+//! `main`, because confining FFmpeg starts the same program again.
 
 pub mod calibrate;
 mod fetch;

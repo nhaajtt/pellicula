@@ -53,7 +53,27 @@ Both speak English and Vietnamese, following the system language;
     pellicula decode back.mp4 restored -i my.key        # into a new directory
 
 With no key options, `encode`, `list` and `decode` ask for a passphrase;
-`--passphrase-file` reads one from a file. There is no unencrypted mode.
+`-P` (`--passphrase-file`) reads one from a file. There is no unencrypted
+mode.
+
+`pellicula -i` opens the desktop app, when it is beside `pellicula` as in
+the release archives.
+
+`pellicula -h` lists the commands, and `pellicula encode -h` the options of
+one with examples. The everyday options have a short form:
+
+| Option | Command | Meaning |
+|---|---|---|
+| `-s`, `--preset` | `encode` | `safe`, `balanced`, `fast` or `max` |
+| `-m`, `--volume-minutes` | `encode` | split into parts this long |
+| `-f`, `--force` | `encode` | replace the output |
+| `-r`, `--recipient` | `encode` | public key that may decrypt |
+| `-R`, `--recipients-file` | `encode` | file of public keys |
+| `-i`, `--identity` | `list`, `decode` | key file |
+| `-p`, `--passphrase` | `encode`, `list`, `decode` | ask for a passphrase (default) |
+| `-P`, `--passphrase-file` | `encode`, `list`, `decode` | read it from a file |
+| `-M`, `--max-size` | `decode` | refuse to extract more megabytes |
+| `-H`, `--height` | `fetch` | picture height to ask for |
 
 **Pick settings for a host.** `pellicula calibrate make probe.mp4` writes a
 short test video. Upload it, download it, and `pellicula calibrate read`
@@ -63,7 +83,7 @@ tells you the fastest settings that host leaves readable:
     --cell 4 --hold 2       175 kB/s  FAILS (group 0 is lost: ...)
     use: pellicula encode ... --preset balanced --fps 30   (87 kB/s)
 
-**Large inputs.** `--volume-minutes 600` splits the video into
+**Large inputs.** `-m 600` splits the video into
 `album.001.mp4`, `album.002.mp4`, ...; give all of them, in order, to
 `verify`, `list` and `decode`.
 

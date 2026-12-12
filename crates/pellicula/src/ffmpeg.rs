@@ -1,6 +1,6 @@
-//! Running `FFmpeg` as a child process.
+//! Running FFmpeg as a child process.
 //!
-//! `FFmpeg` parses untrusted video, so it is kept at arm's length: a separate
+//! FFmpeg parses untrusted video, so it is kept at arm's length: a separate
 //! process, given exact file paths (never interpreted as options or URLs),
 //! and allowed to open only local files, a short list of containers and a
 //! short list of video codecs.
@@ -22,7 +22,7 @@ const FORMATS: &str = "mov,matroska";
 /// Video codecs the decoder may use.
 const CODECS: &str = "h264,hevc,vp8,vp9,av1";
 
-/// `file:` makes `FFmpeg` treat the rest as a plain path, whatever it looks like.
+/// `file:` makes FFmpeg treat the rest as a plain path, whatever it looks like.
 fn file_url(path: &Path) -> OsString {
     let mut url = OsString::from("file:");
     url.push(path);
@@ -91,7 +91,7 @@ impl VideoWriter {
 }
 
 impl Drop for VideoWriter {
-    /// A video abandoned half way stops `FFmpeg` at once, so the unfinished
+    /// A video abandoned half way stops FFmpeg at once, so the unfinished
     /// file is closed and can be removed. After `finish` this does nothing.
     fn drop(&mut self) {
         if self.stdin.take().is_some() {
@@ -105,7 +105,7 @@ impl Drop for VideoWriter {
 pub(crate) struct VideoReader {
     child: Child,
     stdout: BufReader<ChildStdout>,
-    /// What `FFmpeg` wrote to its error stream, shown only if it fails.
+    /// What FFmpeg wrote to its error stream, shown only if it fails.
     complaints: Option<JoinHandle<String>>,
 }
 
@@ -161,7 +161,7 @@ impl VideoReader {
         }
     }
 
-    /// Wait for `FFmpeg` after the last frame and report its verdict.
+    /// Wait for FFmpeg after the last frame and report its verdict.
     pub(crate) fn finish(mut self) -> Result<()> {
         let status = self.child.wait().context("waiting for FFmpeg")?;
         let said = self.complaints.take().and_then(|t| t.join().ok()).unwrap_or_default();
@@ -173,7 +173,7 @@ impl VideoReader {
 }
 
 impl Drop for VideoReader {
-    /// A reader abandoned half way stops `FFmpeg` instead of leaving it to
+    /// A reader abandoned half way stops FFmpeg instead of leaving it to
     /// fail on a closed pipe. After `finish` this does nothing.
     fn drop(&mut self) {
         let _ = self.child.kill();

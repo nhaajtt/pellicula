@@ -1,6 +1,6 @@
-//! Confining `FFmpeg` with what the operating system offers.
+//! Confining FFmpeg with what the operating system offers.
 //!
-//! `FFmpeg` parses untrusted video. Restricted to a few formats it is still
+//! FFmpeg parses untrusted video. Restricted to a few formats it is still
 //! a large parser, so where possible it also runs without access to the
 //! user's files or the network:
 //!
@@ -24,7 +24,7 @@ use anyhow::Result;
 use anyhow::bail;
 use clap::ValueEnum;
 
-/// Whether to confine `FFmpeg`.
+/// Whether to confine FFmpeg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Mode {
     /// Confine where the system supports it.
@@ -109,7 +109,7 @@ struct Helper {
 
 /// Every program that runs jobs must call this first thing in `main`: when
 /// this process was started as the confining helper (`sandbox-exec`), it
-/// confines itself, becomes `FFmpeg` and returns the exit code to use.
+/// confines itself, becomes FFmpeg and returns the exit code to use.
 /// Otherwise it returns `None` and does nothing.
 #[must_use]
 pub fn helper() -> Option<std::process::ExitCode> {

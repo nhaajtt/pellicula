@@ -1,14 +1,16 @@
 //! Command-line front end. Run without arguments, it asks what to do.
 
+mod help;
 mod secrets;
 mod wizard;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{self, ExitCode, Stdio};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
 use pellicula::calibrate;
 use pellicula::ops::{self, DecodeStats, EncodeJob, Preset};
@@ -17,35 +19,48 @@ use pellicula::{Meter, keys, sandbox};
 use crate::secrets::{OpenArgs, SealArgs};
 
 #[derive(Parser)]
-#[command(version, about, propagate_version = true)]
+#[command(version, about, propagate_version = true, max_term_width = 100, after_help = help::MAIN)]
 struct Cli {
-    /// `FFmpeg` program to run.
-    #[arg(long, global = true, default_value = "ffmpeg", value_name = "PATH")]
+    /// Open the desktop app and return to the prompt.
+    #[arg(short, long)]
+    interface: bool,
+
+    /// FFmpeg program to run.
+    #[arg(
+        long,
+        global = true,
+        default_value = "ffmpeg",
+        value_name = "PATH",
+        help_heading = help::ADVANCED
+    )]
     ffmpeg: OsString,
 
-    /// Confine `FFmpeg` with the operating system's sandbox (Linux, macOS).
+    /// Confine FFmpeg with the operating system's sandbox (Linux, macOS).
     #[arg(
         long,
         global = true,
         value_enum,
         default_value_t = sandbox::Mode::Auto,
         env = "PELLICULA_SANDBOX",
-        value_name = "MODE"
+        value_name = "MODE",
+        help_heading = help::ADVANCED
     )]
     sandbox: sandbox::Mode,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
     /// Create a key file and print its public key.
+    #[command(after_help = help::KEYGEN)]
     Keygen {
         /// Key file to create. Keep it safe: it decrypts your videos.
         output: PathBuf,
     },
     /// Encrypt a file or directory and turn it into a video.
+    #[command(after_help = help::ENCODE)]
     Encode {
         /// File or directory to store.
         input: PathBuf,
@@ -54,39 +69,40 @@ enum Command {
         #[command(flatten)]
         seal: SealArgs,
         /// Speed against the video bitrate needed to survive a host.
-        #[arg(long, value_enum, default_value_t = Preset::Fast)]
+        #[arg(short = 's', long, value_enum, default_value_t = Preset::Fast)]
         preset: Preset,
         /// Edge of a data cell in pixels, overriding the preset.
-        #[arg(long, value_parser = parse_cell)]
+        #[arg(long, value_parser = parse_cell, help_heading = help::ADVANCED)]
         cell: Option<u8>,
         /// Video frames each data frame is shown for, overriding the preset.
-        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=30))]
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=30), help_heading = help::ADVANCED)]
         hold: Option<u8>,
         /// Frames per second of the video, overriding the preset.
-        #[arg(long, value_parser = clap::value_parser!(u8).range(10..=60))]
+        #[arg(long, value_parser = clap::value_parser!(u8).range(10..=60), help_heading = help::ADVANCED)]
         fps: Option<u8>,
         /// Start a new video file every this many minutes, named
         /// `name.001.mp4`, `name.002.mp4` and so on. Hosts limit how long
         /// one video may be.
-        #[arg(long, value_name = "MINUTES", value_parser = clap::value_parser!(u32).range(1..=1440))]
+        #[arg(short = 'm', long, value_name = "MINUTES", value_parser = clap::value_parser!(u32).range(1..=1440))]
         volume_minutes: Option<u32>,
         /// Volume length in video frames, for tests.
         #[arg(long, hide = true, conflicts_with = "volume_minutes")]
         volume_frames: Option<u64>,
         /// Data frames per protection group.
-        #[arg(long, default_value_t = 223, value_parser = clap::value_parser!(u8).range(1..))]
+        #[arg(long, default_value_t = 223, value_parser = clap::value_parser!(u8).range(1..), help_heading = help::ADVANCED)]
         group_data: u8,
         /// Parity frames per group: this many frames of a group may be lost.
-        #[arg(long, default_value_t = 32)]
+        #[arg(long, default_value_t = 32, help_heading = help::ADVANCED)]
         group_parity: u8,
         /// x264 quality of the written video, lower is better.
-        #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u8).range(0..=30))]
+        #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u8).range(0..=30), help_heading = help::ADVANCED)]
         crf: u8,
         /// Replace the output if it exists.
-        #[arg(long)]
+        #[arg(short, long)]
         force: bool,
     },
     /// Recover and decrypt what a video stores, into a new directory.
+    #[command(after_help = help::DECODE)]
     Decode {
         /// Video to read, or all volumes of one in order.
         #[arg(required = true, num_args = 1.., value_name = "VIDEO")]
@@ -97,28 +113,31 @@ enum Command {
         #[command(flatten)]
         open: OpenArgs,
         /// Refuse to extract more than this many megabytes.
-        #[arg(long, value_name = "MB")]
+        #[arg(short = 'M', long, value_name = "MB")]
         max_size: Option<u64>,
     },
     /// Download a video from a host with yt-dlp, ready for `verify` and `decode`.
+    #[command(after_help = help::FETCH)]
     Fetch {
         /// Address of the video, starting with https://.
         url: String,
         /// Video file to write.
         output: PathBuf,
         /// Picture height to ask the host for.
-        #[arg(long, default_value_t = 1080)]
+        #[arg(short = 'H', long, default_value_t = 1080)]
         height: u16,
         /// yt-dlp program to run.
-        #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
+        #[arg(long, default_value = "yt-dlp", value_name = "PATH", help_heading = help::ADVANCED)]
         yt_dlp: OsString,
     },
     /// Find the fastest settings a video host leaves readable.
+    #[command(after_help = help::CALIBRATE)]
     Calibrate {
         #[command(subcommand)]
         step: Calibrate,
     },
     /// Show the names and sizes of what a video stores, without extracting.
+    #[command(after_help = help::LIST)]
     List {
         /// Video to read, or all volumes of one in order.
         #[arg(required = true, value_name = "VIDEO")]
@@ -127,7 +146,9 @@ enum Command {
         open: OpenArgs,
     },
     /// Check that a video can still be decoded and how much damage it has.
+    ///
     /// Needs no key; run it on what a host gives back before trusting it.
+    #[command(after_help = help::VERIFY)]
     Verify {
         /// Video to check, or all volumes of one in order.
         #[arg(required = true, value_name = "VIDEO")]
@@ -136,7 +157,7 @@ enum Command {
     /// Ask step by step what to do (what running without arguments does).
     Wizard {
         /// yt-dlp program to run for downloads.
-        #[arg(long, default_value = "yt-dlp", value_name = "PATH")]
+        #[arg(long, default_value = "yt-dlp", value_name = "PATH", help_heading = help::ADVANCED)]
         yt_dlp: OsString,
     },
 }
@@ -192,7 +213,31 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     sandbox::set_mode(cli.sandbox);
-    report(run(cli))
+    match (cli.interface, cli.command) {
+        (true, None) => {
+            report(std::env::current_exe().map_err(Into::into).and_then(|this| open_app(&this)))
+        }
+        (false, Some(command)) => report(run(command, &cli.ffmpeg)),
+        (true, Some(_)) => Cli::command()
+            .error(ErrorKind::ArgumentConflict, "--interface is used without a command")
+            .exit(),
+        (false, None) => {
+            Cli::command().error(ErrorKind::MissingSubcommand, "a command is needed").exit()
+        }
+    }
+}
+
+/// Start the desktop app shipped beside `this` program and leave it running.
+fn open_app(this: &Path) -> Result<()> {
+    let app = this.with_file_name(format!("pellicula-gui{}", std::env::consts::EXE_SUFFIX));
+    ensure!(app.is_file(), "the desktop app is not here: {}", app.display());
+    let mut cmd = process::Command::new(&app);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Its own group, so that closing the terminal does not close the app.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.spawn().with_context(|| format!("cannot start {}", app.display()))?;
+    Ok(())
 }
 
 fn report(result: Result<()>) -> ExitCode {
@@ -206,11 +251,10 @@ fn report(result: Result<()>) -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let ffmpeg = cli.ffmpeg;
+fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
     let meter = Meter::new();
     let mut out = io::stdout().lock();
-    match cli.command {
+    match command {
         Command::Keygen { output } => {
             let public = keys::generate(&output)?;
             writeln!(out, "public key: {public}")?;
@@ -240,7 +284,7 @@ fn run(cli: Cli) -> Result<()> {
             job.volume_frames = job.volume_frames.or(volume_frames);
             (job.group_data, job.group_parity, job.crf, job.force) =
                 (group_data, group_parity, crf, force);
-            let encoded = ops::encode(&ffmpeg, &job, seal.encryptor()?, &meter)?;
+            let encoded = ops::encode(ffmpeg, &job, seal.encryptor()?, &meter)?;
             for path in &encoded.skipped {
                 writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
             }
@@ -261,7 +305,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Decode { inputs, output, open, max_size } => {
             let identities = open.identities()?;
             let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
-            let found = ops::decode(&ffmpeg, &inputs, &output, &identities, limit, &meter)?;
+            let found = ops::decode(ffmpeg, &inputs, &output, &identities, limit, &meter)?;
             report_damage(&found.stats)?;
             writeln!(
                 out,
@@ -270,21 +314,21 @@ fn run(cli: Cli) -> Result<()> {
             )?;
         }
         Command::Calibrate { step: Calibrate::Make { output, seconds, fps, crf } } => {
-            anyhow::ensure!(!output.exists(), "{} already exists", output.display());
+            ensure!(!output.exists(), "{} already exists", output.display());
             let mut said = String::new();
             ops::into_place(&output, |partial| {
-                said = calibrate::make(&ffmpeg, partial, seconds, fps, crf)?;
+                said = calibrate::make(ffmpeg, partial, seconds, fps, crf)?;
                 Ok(())
             })?;
             writeln!(out, "{said}")?;
         }
         Command::Calibrate { step: Calibrate::Read { input, fps } } => {
-            writeln!(out, "{}", calibrate::read(&ffmpeg, &input, fps)?)?;
+            writeln!(out, "{}", calibrate::read(ffmpeg, &input, fps)?)?;
         }
         Command::List { inputs, open } => {
             let identities = open.identities()?;
             let mut printed = Ok(());
-            let found = ops::list(&ffmpeg, &inputs, &identities, &meter, |path, size| {
+            let found = ops::list(ffmpeg, &inputs, &identities, &meter, |path, size| {
                 let line = match size {
                     Some(size) => writeln!(out, "{size:>14}  {path}"),
                     None => writeln!(out, "{:>14}  {path}/", "-"),
@@ -298,11 +342,11 @@ fn run(cli: Cli) -> Result<()> {
             writeln!(out, "{} files, {} bytes", found.files, found.bytes)?;
         }
         Command::Verify { inputs } => {
-            show_health(&mut out, &ops::verify(&ffmpeg, &inputs, &meter)?)?;
+            show_health(&mut out, &ops::verify(ffmpeg, &inputs, &meter)?)?;
         }
         Command::Wizard { yt_dlp } => {
             drop(out);
-            return wizard::run_on_terminal(&ffmpeg, &yt_dlp);
+            return wizard::run_on_terminal(ffmpeg, &yt_dlp);
         }
     }
     Ok(())
