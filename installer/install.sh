@@ -149,6 +149,13 @@ get_tools_linux() {
         download "$url/$name.sha256sum" "$scratch/deno.sums"
         download "$url/$name" "$scratch/$name"
         check "$scratch/$name" "$scratch/deno.sums"
+        for install in "dnf install -y -q" "zypper --non-interactive install" "pacman -S --noconfirm"; do
+            if ! has unzip && ! has python3 && has "${install%% *}"; then
+                echo "Installing unzip with ${install%% *}..."
+                # shellcheck disable=SC2086 # a command with its options
+                as_root $install unzip || true
+            fi
+        done
         if has unzip; then
             unzip -q "$scratch/$name" -d "$scratch"
         elif has python3; then
