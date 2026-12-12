@@ -2583,6 +2583,7 @@ name = "pellicula"
 version = "0.4.0"
 dependencies = [
  "age",
+ "anstream",
  "anyhow",
  "clap",
  "getrandom 0.4.3",

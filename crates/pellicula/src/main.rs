@@ -1,6 +1,7 @@
 //! Command-line front end. Run without arguments, it asks what to do.
 
 mod help;
+mod logo;
 mod secrets;
 mod wizard;
 
@@ -19,7 +20,8 @@ use pellicula::{Meter, keys, sandbox};
 use crate::secrets::{OpenArgs, SealArgs};
 
 #[derive(Parser)]
-#[command(version, about, propagate_version = true, max_term_width = 100, after_help = help::MAIN)]
+#[command(version, about, propagate_version = true, max_term_width = 100, before_help = logo::LOGO,
+    after_help = help::MAIN)]
 struct Cli {
     /// Open the desktop app and return to the prompt.
     #[arg(short, long)]

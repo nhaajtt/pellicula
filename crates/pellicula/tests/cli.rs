@@ -578,7 +578,10 @@ fn help_is_shown_for_every_spelling_and_wrong_usage_exits_with_2() {
     let scratch = Scratch::new("help");
     let dir = scratch.0.as_path();
     for flag in ["-h", "-help", "--help"] {
-        assert!(ok(&[flag], dir).contains("Examples:"), "{flag}");
+        let text = ok(&[flag], dir);
+        assert!(text.contains("Examples:"), "{flag}");
+        assert!(text.starts_with(include_str!("../src/logo.txt")), "{text}");
+        assert!(!text.contains('\x1b'), "colour codes in a pipe");
         for command in ["keygen", "encode", "decode", "fetch", "calibrate", "list", "verify"] {
             let text = ok(&[command, flag], dir);
             assert!(text.contains("Usage:") && text.contains("Examples:"), "{command} {flag}");

@@ -28,6 +28,7 @@ pub(crate) fn run_on_terminal(ffmpeg: &OsStr, yt_dlp: &OsStr) -> Result<()> {
     let mut input = stdin.lock();
     let mut out = io::stdout();
     let mut secret = |label: &str| crate::secrets::prompt(label);
+    writeln!(anstream::stdout(), "{}", crate::logo::coloured())?;
     let console = Console { input: &mut input, out: &mut out, secret: &mut secret };
     Wizard::new(console, Lang::detect(), ffmpeg, yt_dlp).run()
 }

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `pellicula -i` (`--interface`) opens the desktop app.
+- A logo, a snail with a film reel for a shell, when `pellicula` starts
+  asking and above `pellicula -h`.
 - Short options for everyday use: `-s` preset, `-m` volume minutes, `-f`
   force, `-p` passphrase, `-P` passphrase file, `-M` size limit, `-H`
   height. The long names still work.
