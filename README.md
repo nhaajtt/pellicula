@@ -5,6 +5,9 @@
 Store files as video that survives lossy re-encoding, and get them back
 byte for byte. Encrypted, error-corrected, written in Rust.
 
+**Website:** [pellicula.nhaajt.com](https://pellicula.nhaajt.com), where you can scratch
+a frame and watch it repair itself.
+
 ![Demo: encode a folder, re-encode the video, decode it back](docs/demo/demo.gif)
 
 Every command in the demo is really run by [the script that renders it](docs/demo/make_demo.py).
@@ -29,13 +32,6 @@ On Linux (x86-64) and macOS (Apple silicon, needs [Homebrew](https://brew.sh)):
 
 Then type `pellicula`. Run the same command again to update, and
 `pellicula doctor` to see whether every part works.
-
-While this repository is private, both commands need the
-[GitHub command line](https://cli.github.com), signed in to an account that
-can see it:
-
-    gh api repos/nhaajtt/pellicula/contents/installer/install.ps1 -H "Accept: application/vnd.github.raw" | Out-String | iex
-    gh api repos/nhaajtt/pellicula/contents/installer/install.sh -H "Accept: application/vnd.github.raw" | sh
 
 **What it does.** Programs you already have are left alone. The rest comes
 from the projects themselves and is compared with the checksums they publish:
