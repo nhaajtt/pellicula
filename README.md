@@ -18,26 +18,48 @@ Every command in the demo is really run by [the script that renders it](docs/dem
 
 ## Install
 
-Download from [Releases](https://github.com/nhaajtt/pellicula/releases), then
-open a new terminal and type `pellicula`:
+One command installs Pellicula and everything it uses (FFmpeg, yt-dlp, Deno),
+puts it on your PATH and tries it out. On Windows, in PowerShell:
 
-- **Windows:** run `pellicula-<version>-windows-setup.exe`. It installs for
-  your user without administrator rights, adds the folder to your PATH and
-  the app to the Start menu, and offers to install FFmpeg and yt-dlp with
-  winget if they are missing. Uninstall it from Settings.
-- **Linux and macOS:** unpack the `.tar.gz` and run `sh install.sh` in it. It
-  copies the programs to `~/.local/bin` and adds that to the PATH in your
-  shell's profile if needed.
+    irm https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.ps1 | iex
 
-The builds are not signed, so Windows asks before running the installer.
-Each holds two programs: `pellicula`, for the terminal, and `pellicula-gui`,
-the desktop app. The `.zip` has them without an installer. Or build them:
+On Linux (x86-64) and macOS (Apple silicon, needs [Homebrew](https://brew.sh)):
+
+    curl -fsSL https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.sh | sh
+
+Then type `pellicula`. Run the same command again to update, and
+`pellicula doctor` to see whether every part works.
+
+While this repository is private, both commands need the
+[GitHub command line](https://cli.github.com), signed in to an account that
+can see it:
+
+    gh api repos/nhaajtt/pellicula/contents/installer/install.ps1 -H "Accept: application/vnd.github.raw" | Out-String | iex
+    gh api repos/nhaajtt/pellicula/contents/installer/install.sh -H "Accept: application/vnd.github.raw" | sh
+
+**What it does.** Programs you already have are left alone. The rest comes
+from the projects themselves and is compared with the checksums they publish:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Programs go to | `%LOCALAPPDATA%\Programs\Pellicula` | `~/.local/bin` | `~/.local/bin` |
+| FFmpeg | gyan.dev | apt, else BtbN's build | Homebrew |
+| yt-dlp, Deno | their GitHub releases | their GitHub releases | Homebrew |
+| Administrator | no | only for apt | no |
+| Uninstall | Settings, Apps | delete the files | delete the files |
+
+**By hand.** [Releases](https://github.com/nhaajtt/pellicula/releases) have the
+Windows installer (`...-windows-setup.exe`), which does the same with a few
+clicks, and archives with the two programs: `pellicula`, for the terminal, and
+`pellicula-gui`, the desktop app. They are not signed, so Windows asks before
+running them. Or build them:
 
     cargo install --locked --path crates/pellicula       # Rust 1.85 or newer
     cargo install --locked --path crates/pellicula-gui   # Rust 1.95 or newer
 
-`ffmpeg` (and `yt-dlp`, for downloads) must be on the path or, for the app,
-in the same folder as the app. The command line also takes `--ffmpeg <path>`.
+A build of your own needs `ffmpeg` (and `yt-dlp` with `deno`, for downloads) on
+the PATH or, for the app, in its folder. The command line also takes
+`--ffmpeg <path>`.
 
 ## Use
 

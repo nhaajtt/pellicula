@@ -23,12 +23,16 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; curl and tar, which tools.ps1 uses, came with version 1809.
+MinVersion=10.0.17763
 ChangesEnvironment=yes
 UninstallDisplayIcon={app}\pellicula-gui.exe
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
+
+[Tasks]
+Name: "tools"; Description: "Download FFmpeg, yt-dlp and Deno if this computer lacks them (up to 190 MB)"
 
 [Messages]
 FinishedLabel=Pellicula is installed.%n%nIn a terminal: open a new window and type pellicula.%nAs an app: start Pellicula from the Start menu, or type pellicula -i.
@@ -40,27 +44,19 @@ Source: "{#Programs}\pellicula-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "tools.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Pellicula"; Filename: "{app}\pellicula-gui.exe"
 
-; Offered on the last page, only for what is missing. winget shows what it
-; does in its own window and checks the hash of what it downloads.
-[Run]
-Filename: "{code:Winget}"; Parameters: "install --exact --id Gyan.FFmpeg --source winget"; Description: "Install FFmpeg with winget (Pellicula needs it)"; Flags: postinstall skipifsilent; Check: CanAdd('ffmpeg.exe')
-Filename: "{code:Winget}"; Parameters: "install --exact --id yt-dlp.yt-dlp --source winget"; Description: "Install yt-dlp with winget (to download from video hosts)"; Flags: postinstall skipifsilent; Check: CanAdd('yt-dlp.exe')
+; What tools.ps1 may have put there.
+[UninstallDelete]
+Type: files; Name: "{app}\ffmpeg.exe"
+Type: files; Name: "{app}\ffprobe.exe"
+Type: files; Name: "{app}\yt-dlp.exe"
+Type: files; Name: "{app}\deno.exe"
 
 [Code]
-function Winget(Param: string): string;
-begin
-  Result := ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe');
-end;
-
-function CanAdd(Tool: string): Boolean;
-begin
-  Result := (FileSearch(Tool, GetEnv('PATH')) = '') and FileExists(Winget(''));
-end;
-
 function SameFolder(A, B: string): Boolean;
 begin
   Result := CompareText(RemoveBackslashUnlessRoot(Trim(A)), RemoveBackslashUnlessRoot(Trim(B))) = 0;
@@ -109,10 +105,27 @@ begin
       Log('PATH cannot be written');
 end;
 
+procedure GetTools(Folder: string);
+var
+  Code: Integer;
+  Done: Boolean;
+begin
+  WizardForm.StatusLabel.Caption := 'Downloading FFmpeg, yt-dlp and Deno...';
+  Done := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + Folder + '\tools.ps1" -Into "' + Folder + '"',
+    '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code);
+  if not Done or (Code <> 0) then
+    SuppressibleMsgBox('FFmpeg, yt-dlp or Deno could not be downloaded. Check the connection and ' +
+      'run this installer again.', mbError, MB_OK, IDOK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssPostInstall then begin
     ChangePath(ExpandConstant('{app}'), True);
+    if WizardIsTaskSelected('tools') then
+      GetTools(ExpandConstant('{app}'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

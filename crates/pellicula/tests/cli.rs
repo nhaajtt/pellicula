@@ -582,7 +582,9 @@ fn help_is_shown_for_every_spelling_and_wrong_usage_exits_with_2() {
         assert!(text.contains("Examples:"), "{flag}");
         assert!(text.starts_with(include_str!("../src/logo.txt")), "{text}");
         assert!(!text.contains('\x1b'), "colour codes in a pipe");
-        for command in ["keygen", "encode", "decode", "fetch", "calibrate", "list", "verify"] {
+        for command in
+            ["keygen", "encode", "decode", "fetch", "calibrate", "list", "verify", "doctor"]
+        {
             let text = ok(&[command, flag], dir);
             assert!(text.contains("Usage:") && text.contains("Examples:"), "{command} {flag}");
         }
@@ -603,6 +605,27 @@ fn the_desktop_app_is_only_started_from_beside_the_program() {
     let out = Command::new(&alone).arg("-i").output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("the desktop app is not here"), "{}", stderr(&out));
+}
+
+#[test]
+fn the_doctor_tries_everything_and_names_what_is_missing() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("doctor");
+    let dir = scratch.0.as_path();
+    let line = |out: &Output, part: &str| {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.lines().find(|l| l.split_whitespace().nth(1) == Some(part)).unwrap().to_owned()
+    };
+    let out = pellicula(&["doctor", "--yt-dlp", "no-such-yt-dlp"], dir);
+    assert_eq!(out.status.code(), Some(1));
+    for part in ["FFmpeg", "libx264", "ffprobe", "trial"] {
+        assert!(line(&out, part).starts_with("ok"), "{}", line(&out, part));
+    }
+    assert!(line(&out, "yt-dlp").starts_with("BAD"));
+    let out = pellicula(&["--ffmpeg", "no-such-ffmpeg", "doctor"], dir);
+    assert!(line(&out, "trial").starts_with("BAD") && line(&out, "FFmpeg").starts_with("BAD"));
 }
 
 #[test]

@@ -79,14 +79,40 @@ jobs:
           PELLICULA_REQUIRE_FFMPEG: "1"
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: ${{ runner.os == 'Windows' && 'auto' || 'require' }}
-      # The installers: install, find by name in a new terminal, uninstall.
-      - if: matrix.toolchain == 'stable'
-        run: cargo build --workspace --locked
-      - if: matrix.toolchain == 'stable' && runner.os != 'Windows'
-        run: sh installer/test-unix.sh target/debug
-      - if: matrix.toolchain == 'stable' && runner.os == 'Windows'
-        shell: pwsh
+
+  # One command must bring everything to a computer that has nothing yet.
+  install:
+    name: Install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The Linux one is the system releases are built on.
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    env:
+      # This variable replaces the flags of .cargo/config.toml.
+      RUSTFLAGS: -D warnings ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked -p pellicula -p pellicula-gui
+      - if: runner.os == 'Windows'
         run: ./installer/test-windows.ps1 -Programs target/debug -Version 0.0.0 -Name setup-test
+      - if: runner.os != 'Windows'
+        run: sh installer/test-unix.sh target/debug
+      - name: Other Linux distributions
+        if: runner.os == 'Linux'
+        run: |
+          for image in debian:12 debian:13 ubuntu:24.04 fedora:43; do
+            echo "::group::$image"
+            docker run --rm --volume "$PWD:/src:ro" "$image" sh /src/installer/test-unix.sh /src/target/debug
+            echo "::endgroup::"
+            echo "ok: $image"
+          done
 
   reference:
     name: Independent decoder

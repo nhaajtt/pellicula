@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
 use pellicula::calibrate;
+use pellicula::doctor::{self, State};
 use pellicula::ops::{self, DecodeStats, EncodeJob, Preset};
 use pellicula::{Meter, keys, sandbox};
 
@@ -156,6 +157,13 @@ enum Command {
         #[arg(required = true, value_name = "VIDEO")]
         inputs: Vec<PathBuf>,
     },
+    /// Check that everything needed is installed and works.
+    #[command(after_help = help::DOCTOR)]
+    Doctor {
+        /// yt-dlp program to look for.
+        #[arg(long, default_value = "yt-dlp", value_name = "PATH", help_heading = help::ADVANCED)]
+        yt_dlp: OsString,
+    },
     /// Ask step by step what to do (what running without arguments does).
     Wizard {
         /// yt-dlp program to run for downloads.
@@ -227,6 +235,23 @@ fn main() -> ExitCode {
             Cli::command().error(ErrorKind::MissingSubcommand, "a command is needed").exit()
         }
     }
+}
+
+/// Print what works and what does not; fail if something is missing.
+fn diagnose(out: &mut dyn Write, ffmpeg: &OsStr, yt_dlp: &OsStr) -> Result<()> {
+    let mut bad = 0_u32;
+    for finding in doctor::examine(ffmpeg, yt_dlp) {
+        let mark = match finding.state {
+            State::Good => "ok",
+            State::Note => "note",
+            State::Bad => "BAD",
+        };
+        bad += u32::from(finding.state == State::Bad);
+        writeln!(out, "{mark:<5} {:<8} {}", finding.part, finding.detail)?;
+    }
+    ensure!(bad == 0, "{bad} of these need attention; running the installer again adds them");
+    writeln!(out, "everything works")?;
+    Ok(())
 }
 
 /// Start the desktop app shipped beside `this` program and leave it running.
@@ -301,6 +326,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
                 encoded.files, encoded.bytes, encoded.frames, encoded.seconds
             )?;
         }
+        Command::Doctor { yt_dlp } => diagnose(&mut out, ffmpeg, &yt_dlp)?,
         Command::Fetch { url, output, height, yt_dlp } => {
             ops::fetch(&yt_dlp, &url, &output, height)?;
         }

@@ -23,8 +23,8 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 getrandom = "0.4.3"
 lz4_flex = "0.14.2"
-pellicula-archive = { version = "0.5.0", path = "../pellicula-archive" }
-pellicula-codec = { path = "../pellicula-codec", version = "0.5.0" }
+pellicula-archive = { version = "0.6.0", path = "../pellicula-archive" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.6.0" }
 rpassword = "7.5.5"
 sys-locale = "0.3.2"
 
@@ -34,7 +34,7 @@ workspace = true
 [dev-dependencies]
 age = "0.12.1"
 lz4_flex = "0.14.2"
-pellicula-codec = { path = "../pellicula-codec", version = "0.5.0" }
+pellicula-codec = { path = "../pellicula-codec", version = "0.6.0" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

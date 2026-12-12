@@ -14,6 +14,13 @@ Examples:
 
 Exit status: 0 on success, 1 on failure, 2 when the command line is wrong.";
 
+pub(crate) const DOCTOR: &str = "\
+Examples:
+  pellicula doctor                      FFmpeg, yt-dlp, Deno and a trial run
+
+It stores a small file in a video, recovers it and deletes both. Nothing is
+sent over the network.";
+
 pub(crate) const KEYGEN: &str = "\
 Examples:
   pellicula keygen my.key               also writes my.key.pub, safe to share
@@ -68,7 +75,7 @@ mod tests {
 
     #[test]
     fn every_example_is_a_valid_command() {
-        let texts = [MAIN, KEYGEN, ENCODE, DECODE, FETCH, CALIBRATE, LIST, VERIFY];
+        let texts = [MAIN, KEYGEN, ENCODE, DECODE, FETCH, CALIBRATE, LIST, VERIFY, DOCTOR];
         let mut seen = 0;
         for line in texts.iter().flat_map(|text| text.lines()) {
             let Some(line) = line.strip_prefix("  pellicula ") else { continue };
@@ -83,6 +90,6 @@ mod tests {
                 assert_eq!(error.kind(), ErrorKind::DisplayHelp, "{example}: {error}");
             }
         }
-        assert_eq!(seen, 23);
+        assert_eq!(seen, 24);
     }
 }

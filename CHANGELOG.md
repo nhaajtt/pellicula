@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+
+- One command installs everything: Pellicula, FFmpeg, yt-dlp and Deno, which
+  yt-dlp needs for YouTube. `install.ps1` for Windows, `install.sh` for Linux
+  and macOS. Downloads are compared with published checksums.
+- The Windows installer downloads the missing programs itself instead of
+  offering winget, which not every computer has.
+- `pellicula doctor` checks every part and stores and recovers a small file.
+- The Windows programs start without the Visual C++ redistributable, and the
+  Linux ones on older systems (glibc 2.35).
+
 ## 0.5.0
 
 - Windows installer: puts `pellicula` on the PATH and the app in the Start

@@ -8,7 +8,7 @@ use std::process::Stdio;
 use crate::sandbox::{self, Grant};
 
 /// `ffprobe` next to the FFmpeg program in use.
-fn ffprobe_for(ffmpeg: &OsStr) -> OsString {
+pub(crate) fn ffprobe_for(ffmpeg: &OsStr) -> OsString {
     let path = Path::new(ffmpeg);
     match path.file_name().and_then(OsStr::to_str) {
         Some(name) if name.contains("ffmpeg") => {

@@ -13,7 +13,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -87,6 +87,14 @@ pub(crate) fn command(program: &OsStr, grant: &Grant<'_>) -> Result<Command> {
     };
     quiet(&mut cmd);
     Ok(cmd)
+}
+
+/// Whether FFmpeg can be confined here. False if it cannot even be started.
+pub(crate) fn works(ffmpeg: &OsStr) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    let Ok(mut cmd) = confined(ffmpeg, &Grant::Read(&me), true) else { return false };
+    cmd.arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    quiet(&mut cmd).status().is_ok_and(|status| status.success())
 }
 
 /// Arguments of the hidden `sandbox-exec` helper.
