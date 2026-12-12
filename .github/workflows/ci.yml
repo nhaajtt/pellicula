@@ -34,6 +34,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo doc --workspace --no-deps --locked
+      - run: shellcheck installer/*.sh
       - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
 
   test:
@@ -78,6 +79,14 @@ jobs:
           PELLICULA_REQUIRE_FFMPEG: "1"
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: ${{ runner.os == 'Windows' && 'auto' || 'require' }}
+      # The installers: install, find by name in a new terminal, uninstall.
+      - if: matrix.toolchain == 'stable'
+        run: cargo build --workspace --locked
+      - if: matrix.toolchain == 'stable' && runner.os != 'Windows'
+        run: sh installer/test-unix.sh target/debug
+      - if: matrix.toolchain == 'stable' && runner.os == 'Windows'
+        shell: pwsh
+        run: ./installer/test-windows.ps1 -Programs target/debug -Version 0.0.0 -Name setup-test
 
   reference:
     name: Independent decoder

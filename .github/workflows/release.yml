@@ -53,13 +53,23 @@ jobs:
             cp "target/$TARGET/release/pellicula.exe" "target/$TARGET/release/pellicula-gui.exe" "$name/"
             7z a -bso0 "$name.zip" "$name"
           else
-            cp "target/$TARGET/release/pellicula" "target/$TARGET/release/pellicula-gui" "$name/"
+            cp "target/$TARGET/release/pellicula" "target/$TARGET/release/pellicula-gui" installer/install.sh "$name/"
             tar -czf "$name.tar.gz" "$name"
           fi
+      - name: Windows installer, tried out
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          ./installer/test-windows.ps1 -Programs "target/$env:TARGET/release"
+          -Version ($env:TAG.TrimStart('v')) -Name "pellicula-$env:TAG-windows-setup"
+      - name: Installer script, tried out
+        if: runner.os != 'Windows'
+        run: sh installer/test-unix.sh "target/$TARGET/release"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: |
+            pellicula-*-setup.exe
             pellicula-*.zip
             pellicula-*.tar.gz
           if-no-files-found: error

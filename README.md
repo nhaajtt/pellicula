@@ -18,9 +18,20 @@ Every command in the demo is really run by [the script that renders it](docs/dem
 
 ## Install
 
-Download a build from [Releases](https://github.com/nhaajtt/pellicula/releases).
+Download from [Releases](https://github.com/nhaajtt/pellicula/releases), then
+open a new terminal and type `pellicula`:
+
+- **Windows:** run `pellicula-<version>-windows-setup.exe`. It installs for
+  your user without administrator rights, adds the folder to your PATH and
+  the app to the Start menu, and offers to install FFmpeg and yt-dlp with
+  winget if they are missing. Uninstall it from Settings.
+- **Linux and macOS:** unpack the `.tar.gz` and run `sh install.sh` in it. It
+  copies the programs to `~/.local/bin` and adds that to the PATH in your
+  shell's profile if needed.
+
+The builds are not signed, so Windows asks before running the installer.
 Each holds two programs: `pellicula`, for the terminal, and `pellicula-gui`,
-the desktop app. Or build them:
+the desktop app. The `.zip` has them without an installer. Or build them:
 
     cargo install --locked --path crates/pellicula       # Rust 1.85 or newer
     cargo install --locked --path crates/pellicula-gui   # Rust 1.95 or newer

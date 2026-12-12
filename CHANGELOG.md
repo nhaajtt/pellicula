@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
+- Windows installer: puts `pellicula` on the PATH and the app in the Start
+  menu, without administrator rights, and offers to install FFmpeg and
+  yt-dlp. `install.sh` does the same on Linux and macOS.
 - `pellicula -i` (`--interface`) opens the desktop app.
 - A logo, a snail with a film reel for a shell, when `pellicula` starts
   asking and above `pellicula -h`.
