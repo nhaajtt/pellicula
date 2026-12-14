@@ -240,3 +240,18 @@ def padded_ok(L):
     t = padme_len(L)
     last = t % CHUNK or CHUNK
     return t <= CHUNK or last >= 16
+
+
+def volume_of(seq, volume_len):
+    """FORMAT-2.md 4, volumes: body frame `seq` lies in volume seq // L, L the volume length in
+    video frames divided by hold, at least 1. The header copy stays in the last volume."""
+    return seq // max(1, volume_len)
+
+
+def volume_sizes(total_body, volume_len, copy_frames):
+    """Body frames in each volume, the header copy counted in the last one."""
+    n = max(1, volume_len)
+    sizes = [min(n, total_body - v * n) for v in range(-(-total_body // n))]
+    sizes[-1] += copy_frames
+    return sizes
+

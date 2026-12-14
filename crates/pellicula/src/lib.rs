@@ -21,6 +21,7 @@ mod pipe;
 mod probe;
 pub mod sandbox;
 mod source;
+mod vols;
 
 /// Reads `data` as the padded stream a video holds, to its end or its first
 /// error. Only for the fuzz targets: it must neither panic nor use memory out

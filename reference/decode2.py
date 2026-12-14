@@ -6,7 +6,7 @@ are lost from the other frames of their group (erasures only: a frame whose chec
 fails counts as lost), opens the age file, reads the container, checks the table
 against the records and writes the files. It is slow; use the real program for real work.
 
-    python decode2.py VIDEO OUTPUT_DIR (--identity KEYFILE | --passphrase-file FILE)
+    python decode2.py VIDEO [VIDEO ...] OUTPUT_DIR (--identity KEYFILE | --passphrase-file FILE)
 
 Needs ffmpeg on the path and the packages in requirements.txt.
 """
@@ -151,10 +151,9 @@ def read_body(frame, cell, threshold):
     return payload if crc32c(payload) == struct.unpack(">I", check)[0] else None
 
 
-def read_video(path):
+def read_one(path, body, copy, lock, final):
     pipe = subprocess.Popen(["ffmpeg", "-v", "error", "-i", path, "-vf", f"scale={WIDTH}:{HEIGHT}",
                              "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], stdout=subprocess.PIPE)
-    body, copy, lock, final = {}, {}, None, None
     while len(raw := pipe.stdout.read(WIDTH * HEIGHT)) == WIDTH * HEIGHT:
         frame = np.frombuffer(raw, np.uint8).reshape(HEIGHT, WIDTH).astype(np.float32)
         found = read_header(frame)
@@ -180,6 +179,15 @@ def read_video(path):
                 store[h["seq"]] = payload
     if pipe.wait() != 0:
         raise SystemExit("ffmpeg failed")
+    return lock, final
+
+
+def read_video(paths):
+    """Read the frames of one video, or of the volumes of one stream (any order: the sequence
+    number in each header says where a frame belongs). Frames of another stream are ignored."""
+    body, copy, lock, final = {}, {}, None, None
+    for path in ([paths] if isinstance(paths, str) else paths):
+        lock, final = read_one(path, body, copy, lock, final)
     if lock is None or final is None:
         raise SystemExit("no complete stream found: the end of the video is missing")
     return lock, final, body, copy
@@ -326,13 +334,12 @@ def extract(plain, stream_id, out):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("video")
-    ap.add_argument("output")
+    ap.add_argument("paths", nargs="+", help="VIDEO [VIDEO ...] OUTPUT_DIR (all volumes of one stream)")
     ap.add_argument("--identity")
     ap.add_argument("--passphrase-file")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
-    lock, length, body, copy = read_video(a.video)
+    lock, length, body, copy = read_video(a.paths[:-1])
     sealed = stream_bytes(lock, length, body, copy)
     if a.passphrase_file:
         plain = pyrage.passphrase.decrypt(sealed, pathlib.Path(a.passphrase_file).read_text().strip())
@@ -342,7 +349,7 @@ def main():
             plain = subprocess.run(["age", "-d", "-i", a.identity], input=sealed, capture_output=True, check=True).stdout
         else:
             plain = pyrage.decrypt(sealed, [pyrage.x25519.Identity.from_str(key)])
-    print(extract(plain, lock[1], pathlib.Path(a.output)), "entries")
+    print(extract(plain, lock[1], pathlib.Path(a.paths[-1])), "entries")
 
 
 if __name__ == "__main__":

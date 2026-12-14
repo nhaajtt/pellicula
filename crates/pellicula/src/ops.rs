@@ -275,7 +275,6 @@ fn draw2(
     stream_id: [u8; 8],
     meter: &Meter,
 ) -> Result<(u64, Summary)> {
-    ensure!(job.volume_frames.is_none(), "volumes are not made in format 2 yet");
     ensure!(job.depth % 2 == 1 || job.depth == 0, "the depth of format 2 must be odd");
     let params = Params2 {
         layout: Layout::from_profile(job.cell).context("unsupported cell size")?,
@@ -304,10 +303,21 @@ fn draw2(
         });
         let drawn = (|| -> Result<u64> {
             let mut encoder = Encoder2::new(sealed_in, params).map_err(|e| anyhow!("{e}"))?;
+            if let Some(limit) = job.volume_frames.filter(|&frames| frames > 0) {
+                encoder = encoder.with_volume_frames(limit / u64::from(job.hold));
+            }
             let mut video: Option<VideoWriter> = None;
+            let mut volume = 0u16;
             let mut frames = 0u64;
-            while let Some(luma) = encoder.next_frame().map_err(|e| anyhow!("{e}"))? {
+            while let Some((number, luma)) =
+                encoder.next_frame_in_volume().map_err(|e| anyhow!("{e}"))?
+            {
                 meter.check()?;
+                if number != volume {
+                    // a new volume: the old one ends here, on a whole frame
+                    volume = number;
+                    video.take().context("nothing to encode")?.finish()?;
+                }
                 for _ in 0..job.hold {
                     let writer = match &mut video {
                         Some(writer) => writer,
@@ -537,8 +547,8 @@ pub fn decode(
     meter: &Meter,
 ) -> Result<Recovered> {
     ensure!(!output.exists(), "{} already exists", output.display());
-    if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first, meter)? {
+    if !inputs.is_empty() {
+        match crate::f2::detect_any(ffmpeg, inputs, meter)? {
             Some(1) | None => {}
             Some(2) => {
                 return crate::f2::decode(ffmpeg, inputs, output, identities, max_bytes, meter);
@@ -586,8 +596,8 @@ pub fn decode_only(
     meter: &Meter,
 ) -> Result<Recovered> {
     ensure!(!output.exists(), "{} already exists", output.display());
-    let first = inputs.first().context("no video given")?;
-    match crate::f2::detect(ffmpeg, first, meter)? {
+    ensure!(!inputs.is_empty(), "no video given");
+    match crate::f2::detect_any(ffmpeg, inputs, meter)? {
         Some(2) => {
             crate::f2::decode_only(ffmpeg, inputs, output, only, identities, max_bytes, meter)
         }
@@ -622,8 +632,8 @@ pub fn list(
     meter: &Meter,
     visit: impl FnMut(&str, Option<u64>),
 ) -> Result<Recovered> {
-    if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first, meter)? {
+    if !inputs.is_empty() {
+        match crate::f2::detect_any(ffmpeg, inputs, meter)? {
             Some(1) | None => {}
             Some(2) => return crate::f2::list(ffmpeg, inputs, identities, meter, visit),
             Some(other) => return Err(newer(other)),
@@ -705,8 +715,8 @@ pub fn verify_map(
     identities: &[Box<dyn age::Identity>],
     meter: &Meter,
 ) -> Result<(Health, LossReport)> {
-    let first = inputs.first().context("no video given")?;
-    match crate::f2::detect(ffmpeg, first, meter)? {
+    ensure!(!inputs.is_empty(), "no video given");
+    match crate::f2::detect_any(ffmpeg, inputs, meter)? {
         Some(2) => crate::f2::verify_map(ffmpeg, inputs, identities, meter),
         Some(1) | None => bail!("--map works on videos in format 2"),
         Some(other) => Err(newer(other)),
@@ -719,8 +729,8 @@ pub fn verify_map(
 ///
 /// When the stream cannot be recovered, or the meter is cancelled.
 pub fn verify(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> Result<Health> {
-    if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first, meter)? {
+    if !inputs.is_empty() {
+        match crate::f2::detect_any(ffmpeg, inputs, meter)? {
             Some(1) | None => {}
             Some(2) => return crate::f2::verify(ffmpeg, inputs, meter),
             Some(other) => return Err(newer(other)),

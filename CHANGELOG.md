@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Format 2: `encode --format 2 --volume-minutes N` now writes numbered volumes
+  (`name.001.mp4`, ...). `decode`, `list`, `verify` and `decode --only` take the
+  volumes in any order and under any name: the numbers inside decide. A missing
+  volume costs only the files that lie in it; they are named ("in volume 2, which
+  is missing"), all other files come back whole, the list still names every file,
+  the last line says it is not everything and the exit status is 1. A volume given
+  twice is read once, a stray video is set aside, and volumes of two different
+  encodes (even of the same files) are refused with a sentence that names which
+  files belong to which set.
+
 - Format 2: a program that is killed while it writes leaves nothing under a real
   name that is not whole, and the next run for the same output removes the
   scratch folder the killed one left (only one that names a process that is gone).

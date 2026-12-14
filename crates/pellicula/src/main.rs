@@ -502,7 +502,7 @@ fn decode(
         out.flush()?;
         let mut err = io::stderr();
         for d in &found.damaged {
-            let at = d.at.as_ref().map_or(String::new(), |a| format!(", lost at {a} of the video"));
+            let at = d.at.as_ref().map_or(String::new(), |a| format!(", {a}"));
             writeln!(err, "damaged, not written: {} ({} bytes{at})", d.path, d.size)?;
         }
         if found.names_lost {

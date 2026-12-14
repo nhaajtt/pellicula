@@ -139,8 +139,9 @@ tells you the fastest settings that host leaves readable:
     use: pellicula encode ... --preset balanced --fps 30   (87 kB/s)
 
 **Large inputs.** `-m 600` splits the video into
-`album.001.mp4`, `album.002.mp4`, ...; give all of them, in order, to
-`verify`, `list` and `decode`.
+`album.001.mp4`, `album.002.mp4`, ...; give all of them, in any order, to
+`verify`, `list` and `decode`. With `--format 2`, a volume that is lost costs only
+the files that lie in it: the others come back and the lost ones are named.
 
 Run `verify` on what a host gives back before deleting an original; see
 [checking a video host](docs/HOSTS.md).

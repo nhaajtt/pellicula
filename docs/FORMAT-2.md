@@ -63,7 +63,7 @@ draws frames that the format 1 decoder reads, for all three profiles.
 | 18 | 1 | `D`: groups per superblock, 1 to 16 | flags | interleaving depth |
 | 19 | 1 | flags (below) | reserved, zero | |
 | 20 | 1 | `hold`: video frames each frame is shown for, 1 to 30 | not stored | lets a reader turn a frame number into a time without probing |
-| 21 | 2 | volume number from 0 | not stored | a lone volume says which it is |
+| 21 | 2 | volume number from 0 | not stored | a lone volume says which it is; the file names count from 1 |
 | 23 | 5 | stream length in bytes (the age file) when FINAL is set, else 0 | 8 bytes at offset 20, if bit 0 of flags | 2^40 bytes (1 TiB) is more than any video; the three bytes pay for `D`, `hold` and the volume |
 | 28 | 4 | CRC-32C of bytes 0 to 27 | same | frozen |
 
@@ -162,11 +162,46 @@ repairing one frame needs `k - 1` others from its group, `D` frames apart, so
 a repair reads a stretch of `D * k` frames instead of `k`.
 
 **Volumes.** A volume is a run of body frames cut at a multiple of `hold` video
-frames, so that no frame is shown across two files. A volume has its own leader
-(8) and carries its number in every header. Volume `v` begins with the frame
-whose sequence is found by reading its first body frame; no table is needed.
-Nothing else changes: groups and superblocks run across the cut, so a lost
-volume costs what its frames cost.
+frames, so that no frame is shown across two files. The writer cuts every `L`
+body frames: body frame `s` lies in volume `s / L` (integer division), `L`
+the volume length in video frames divided by `hold`, at least 1. The frames
+that follow the last body frame (the header copy) stay in the last volume.
+A volume has its own leader (8) and carries its number in every header, from 0;
+the program names the files `name.001.mp4`, `name.002.mp4` and so on and says
+"volume 1" for the volume numbered 0, so that a sentence and a file name agree.
+Volume `v` begins with the frame whose sequence is found by reading its first
+body frame; no table is needed. Nothing else changes: groups and superblocks
+run across the cut, so a lost volume costs what its frames cost.
+
+How a reader takes volumes (the program does this, and `reference/decode2.py`
+reads the same way):
+
+1. It reads the first body frame of every video it is given. The stream id says
+   which set a video belongs to; videos of more than one stream id are refused
+   as a whole ("not volumes of one set"), since every encode makes a stream id
+   of its own, even of the same files. A video in which no body frame can be
+   read is set aside with a note and counts as a volume that is missing.
+2. It puts the volumes in the order of their first sequence numbers, not of
+   their names or of the order given (a note says when the two differ). Two
+   videos with the same volume number or the same first sequence number are one
+   volume given twice: the first is read, the second named in a note. The volume
+   number is a hint: it names the gaps (below) and nothing else decides an order.
+3. A volume number that is absent between two that are present, or below the
+   first one present, is a volume that is missing. Volumes after the last one
+   present cannot be told apart from a video whose end is cut: the last volume
+   present has no final marker, and 7 applies ("the video has no end").
+4. The frames are then those of one stream with a stretch missing. Sequence
+   numbers in a missing volume are lost frames, repaired from their groups when
+   the protection reaches, and otherwise named as lost: every file whose bytes lie
+   in them is not written, and is named with "in volume N, which is missing"; every
+   other file is given back whole. The table, at the end of the last volume, names
+   all files, so `list` shows the files of a missing volume as well. A volume
+   that is present but damaged is a loss like any other (7), named "lost at
+   h:mm:ss of volume N".
+
+The frame at video position `i` of a volume answers to the sequence numbers from
+the first of that volume up to the first of the next volume present when the
+numbers follow each other, and otherwise up to its own last body frame.
 
 **Time.** Frame `s` is shown at `(lead + (s - first) * hold) / fps` seconds into
 the volume that holds it, where `first` is the sequence of the volume's first

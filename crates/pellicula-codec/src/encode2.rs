@@ -135,7 +135,10 @@ pub struct Encoder2<R> {
     head_len: Option<usize>,
     finished: bool,
     queue: VecDeque<(Header2, Vec<u8>)>,
-    drawn: VecDeque<Vec<u8>>,
+    drawn: VecDeque<(u16, Vec<u8>)>,
+    /// Body frames per volume, if the video is cut.
+    volume_len: Option<u64>,
+    volume: u16,
 }
 
 impl<R: Read> Encoder2<R> {
@@ -182,7 +185,16 @@ impl<R: Read> Encoder2<R> {
             finished: false,
             queue: VecDeque::new(),
             drawn: VecDeque::new(),
+            volume_len: None,
+            volume: params.volume,
         })
+    }
+
+    /// Number the volumes: a new one starts every `frames` body frames (at least 1).
+    #[must_use]
+    pub fn with_volume_frames(mut self, frames: u64) -> Self {
+        self.volume_len = Some(frames.max(1));
+        self
     }
 
     /// The next frame, [`modem::FRAME_LEN`] luma bytes, or `None` after the last.
@@ -192,8 +204,17 @@ impl<R: Read> Encoder2<R> {
     /// [`Encode2Error::Io`] if the input fails, [`Encode2Error::TooLong`] if
     /// the numbering is exhausted.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, Encode2Error> {
-        if let Some(luma) = self.drawn.pop_front() {
-            return Ok(Some(luma));
+        Ok(self.next_frame_in_volume()?.map(|(_, luma)| luma))
+    }
+
+    /// As [`Self::next_frame`], with the number of the volume the frame belongs to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::next_frame`].
+    pub fn next_frame_in_volume(&mut self) -> Result<Option<(u16, Vec<u8>)>, Encode2Error> {
+        if let Some(frame) = self.drawn.pop_front() {
+            return Ok(Some(frame));
         }
         while self.queue.len() < workers() && !self.finished {
             self.produce()?;
@@ -202,8 +223,9 @@ impl<R: Read> Encoder2<R> {
         let layout = self.params.layout;
         for luma in parallel_map(&batch, |(header, payload)| {
             let body = frame::encode_body(layout, payload).map_err(|_| Encode2Error::TooLong)?;
+            let volume = header.volume;
             let header = header.encode().map_err(Encode2Error::Params)?;
-            Ok::<_, Encode2Error>(modem::render(layout, &header, &body))
+            Ok::<_, Encode2Error>((volume, modem::render(layout, &header, &body)))
         }) {
             self.drawn.push_back(luma?);
         }
@@ -237,6 +259,9 @@ impl<R: Read> Encoder2<R> {
         shape: (u8, u8, u8),
     ) -> Result<(), Encode2Error> {
         let (k, m, depth) = shape;
+        if let (Kind::Body, Some(len)) = (kind, self.volume_len) {
+            self.volume = u16::try_from(sequence / len).map_err(|_| Encode2Error::TooLong)?;
+        }
         let header = Header2 {
             profile: self.params.layout.profile(),
             stream_id: self.params.stream_id,
@@ -246,7 +271,7 @@ impl<R: Read> Encoder2<R> {
             depth,
             kind,
             hold: self.params.hold,
-            volume: self.params.volume,
+            volume: self.volume,
             stream_len: final_len,
         };
         self.queue.push_back((header, payload));
