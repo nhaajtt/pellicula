@@ -395,8 +395,109 @@ fn a_video_that_cannot_be_read_ends_in_a_sentence_not_a_hang_or_a_panic() {
                 "{args:?}: {said}"
             );
             assert!(said.contains("error: "), "{args:?}: {said}");
-            assert!(!s.0.join("out").exists(), "{args:?} left a folder");
+            // a video with its end gone gives the whole files it has (and says so), nothing else
+            let salvage = video == "half.mp4" && args.len() == 5;
+            assert!(salvage || !s.0.join("out").exists(), "{args:?} left a folder");
+            if salvage {
+                fs::remove_dir_all(s.0.join("out")).ok();
+            }
         }
     }
     assert!(started.elapsed() < Duration::from_secs(300), "took {:?}", started.elapsed());
+}
+
+/// The whole files named in the message of a decode of a video with no end.
+fn whole_files_said(said: &str) -> Vec<String> {
+    let after = said.split("Whole files: ").nth(1).unwrap_or("none");
+    let list = after.split(". ").next().unwrap_or("none");
+    match list.split_once(" (") {
+        Some((_, names)) => names.trim_end_matches(')').split(", ").map(str::to_owned).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// A video whose end is gone gives every file that is whole, under its own name and exactly as
+/// it was, and no other; the message names them, the file the data stops in, and where.
+fn salvage_is_exact(dir: &Path, video: &str, names: &[String], label: &str) -> Vec<String> {
+    let out = pellicula(&["decode", video, &format!("saved-{label}"), "-P", "pw.txt"], dir);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{label}: a video with no end is not a clean success: {said}"
+    );
+    assert!(
+        said.contains("the video has no end") && said.contains("up to 0:00:"),
+        "{label}: {said}"
+    );
+    let saved = read_all(&dir.join(format!("saved-{label}")));
+    let originals = read_all(&dir.join("album"));
+    let mut on_disk = Vec::new();
+    for (path, bytes) in &saved {
+        let rel = path.strip_prefix("album/").unwrap();
+        assert!(!rel.split('/').any(|p| p.starts_with('.')), "{label}: {path} is left over");
+        let same = originals.iter().find(|(p, _)| p == rel).map(|(_, b)| b == bytes);
+        assert_eq!(same, Some(true), "{label}: {path} is not what was stored");
+        on_disk.push(rel.to_owned());
+    }
+    on_disk.sort();
+    let mut said_whole: Vec<String> =
+        whole_files_said(&said).iter().map(|n| n.trim_start_matches("album/").to_owned()).collect();
+    said_whole.sort();
+    assert_eq!(
+        on_disk, said_whole,
+        "{label}: the files written and the files the message names differ"
+    );
+    if let Some(cut) = said.split("Cut short and not written: ").nth(1) {
+        let name = cut.split(" (").next().unwrap().trim_start_matches("album/").to_owned();
+        assert!(names.contains(&name), "{label}: {name} is not a file of the set");
+        assert!(!on_disk.contains(&name), "{label}: {name} was cut and is written");
+    }
+    // list agrees
+    let listed = pellicula(&["list", video, "-P", "pw.txt"], dir);
+    assert_eq!(listed.status.code(), Some(1));
+    let shown = String::from_utf8_lossy(&listed.stdout).into_owned();
+    for name in &on_disk {
+        assert!(shown.contains(&format!("album/{name}")), "{label}: list misses {name}");
+    }
+    assert_eq!(pellicula(&["verify", video], dir).status.code(), Some(1));
+    on_disk
+}
+
+#[test]
+fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-salvage");
+    let names = encode_set(&s.0);
+    let started = std::time::Instant::now();
+    let mut before: Vec<String> = Vec::new();
+    for t in ["2", "6", "10", "14", "18"] {
+        ffmpeg(&["-i", "a.mp4", "-c", "copy", "-t", t, &format!("short-{t}.mp4")], &s.0);
+        let now = salvage_is_exact(&s.0, &format!("short-{t}.mp4"), &names, t);
+        assert!(before.iter().all(|f| now.contains(f)), "cut at {t} s lost {before:?} -> {now:?}");
+        before = now;
+    }
+    assert!(before.len() >= 3 && before.len() < names.len(), "{before:?}");
+    // the same after a change of frame rate (hold 3 keeps every frame)
+    ffmpeg(
+        &[
+            "-i",
+            "short-18.mp4",
+            "-vf",
+            "fps=25",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            "slow-18.mp4",
+        ],
+        &s.0,
+    );
+    let slow = salvage_is_exact(&s.0, "slow-18.mp4", &names, "slow");
+    assert_eq!(slow, before, "a change of frame rate changed what a cut video gives");
+    assert!(started.elapsed() < Duration::from_secs(600));
 }

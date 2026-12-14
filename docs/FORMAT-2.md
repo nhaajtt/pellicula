@@ -529,8 +529,10 @@ container, and data frame `n` holds `[nP, (n+1)P)` of the age file.
 
 Position in time follows from the sequence (4, Time). `verify --map` prints
 runs of lost frames as `start-end` in `h:mm:ss` and, with the key, the files.
-A cut off end is reported as "the end of the video is missing from 0:41:20"
-and the files that were complete before it. Rates, for orientation: a second of video holds 351 KB of data at `fast`
+A video with no final marker is reported as "the video has no end ... The
+data can be read up to 0:41:20", with the files that were whole, the file the
+data stops in (not written) and a statement that what lies after cannot be
+named. Rates, for orientation: a second of video holds 351 KB of data at `fast`
 (profile 4, 30 fps, hold 1), 88 KB at `balanced` and 29 KB at `safe` (profile 8,
 hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 
@@ -539,7 +541,7 @@ hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 | frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, `e * m` in the last superblock; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
 | a hole of `T` seconds past that | the data of the hole: `T` x 351 KB at `fast` (10 s = 3.5 MB), `T` x 29 KB at `safe`; the age chunks (65 552 bytes, 5 or 6 frames, 0.2 s at `fast`) that touch it and so the files whose bytes lie there, all others open |
 | the start of the video cut by more than `D * m` frames | the data frames cut; the header copy (4) gives the key, every later chunk opens |
-| the end of the video cut | the final marker is gone and so is the table: the reader walks the records from the head and reports every file that was complete, and "the end of the video is missing from *h:mm:ss*" |
+| the end of the video cut | the final marker is gone and so is the table: the reader walks the records from the head and writes every file that is whole, exactly, under its name; the file the data stops in is not written; it says "the video has no end" and where the data can be read up to. The walk reads superblock by superblock: a superblock followed by a later frame is known to be full and is repaired from its parity; the last superblock seen has no parity yet, so its first lost data frame ends the walk. It also ends at the first data frame that cannot be rebuilt, and then the files after that cannot be named, even if their frames are there, because only the table says where a record starts without the records before it. Exit status 1 |
 | a flipped or damaged frame | its CRC fails, the frame counts as lost and is rebuilt |
 | a re-encode below the cliff | everything; the cliff is steep (24.5 % lost at 15 Mbit/s, 0 % at 21 Mbit/s on 720p) |
 | a change of frame rate at hold 1 | 16.6 % of the frames at 30 to 25 fps, 49.8 % at 30 to 15: past the 12.5 % limit, the file is lost. At hold 3 (`safe`) each frame is shown three times and the same change keeps every frame (not measured at hold 3 here) |

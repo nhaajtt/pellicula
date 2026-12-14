@@ -735,6 +735,169 @@ fn apply_meta(target: &Path, meta: Meta, dir: bool) {
     }
 }
 
+/// A reader that notes whether the stream under it failed or ended, as opposed to the writer
+/// beside it.
+struct Tracked<'a, R> {
+    inner: R,
+    failed: &'a std::cell::Cell<bool>,
+}
+
+impl<R: Read> Read for Tracked<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let got = self.inner.read(buf);
+        if got.is_err() || (got.as_ref().is_ok_and(|&n| n == 0) && !buf.is_empty()) {
+            self.failed.set(true);
+        }
+        got
+    }
+}
+
+/// A file whose record the data stopped in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cut {
+    /// Path inside the container.
+    pub path: String,
+    /// Size of the file.
+    pub size: u64,
+    /// Bytes stored for it (equal to the size unless compressed).
+    pub stored: u64,
+    /// Of those, the bytes that came.
+    pub got: u64,
+}
+
+/// What [`salvage`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Salvaged {
+    /// Complete files, in order: path and size.
+    pub files: Vec<(String, u64)>,
+    /// Directories.
+    pub dirs: u64,
+    /// The file the data stopped in, which was not written.
+    pub cut: Option<Cut>,
+    /// True if the walk reached the table: nothing of the records is missing.
+    pub reached_table: bool,
+}
+
+/// Walk the records of a container whose end is missing, from the start, and write every
+/// file whose record is complete into `dest` (which must not exist; `None` writes nothing).
+/// A file the data stops in is never written, not even in part. `visit` is called for every
+/// complete entry. What follows the stop cannot be named: the table that lists it is at the end.
+///
+/// # Errors
+///
+/// The head is not a container's or belongs to another video; a record breaks a rule of
+/// the format; the limit is passed; `dest` exists or cannot be written.
+#[allow(clippy::too_many_lines)]
+pub fn salvage<R: Read>(
+    input: R,
+    dest: Option<&Path>,
+    max_bytes: u64,
+    stream_id: Option<[u8; 8]>,
+    mut visit: impl FnMut(&str, Option<u64>),
+) -> Result<Salvaged, ArchiveError> {
+    let failed = std::cell::Cell::new(false);
+    let mut r = BufReader::new(Tracked { inner: input, failed: &failed });
+    let head: [u8; 16] = read_array(&mut r)?;
+    if &head[..8] != HEAD_MAGIC {
+        return Err(ArchiveError::Malformed("wrong signature"));
+    }
+    if stream_id.is_some_and(|id| id != head[8..]) {
+        return Err(ArchiveError::Malformed("the container belongs to another video"));
+    }
+    if let Some(dest) = dest {
+        match fs::create_dir(dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(ArchiveError::DestinationExists(dest.to_owned()));
+            }
+            Err(e) => return Err(io_at("cannot create", dest)(e)),
+        }
+    }
+    let mut found = Salvaged::default();
+    let mut checker = Checker::new();
+    let mut dirs: Vec<(PathBuf, Meta)> = Vec::new();
+    let mut bytes = 0u64;
+    while let Ok([tag]) = read_array::<1>(&mut r) {
+        if tag == TOC_MAGIC[0] {
+            found.reached_table = true;
+            break;
+        }
+        if tag != TAG_DIR && tag != TAG_FILE {
+            return Err(ArchiveError::Malformed("unknown entry type"));
+        }
+        let flags = if tag == TAG_FILE {
+            let Ok([flags]) = read_array::<1>(&mut r) else { break };
+            flags
+        } else {
+            0
+        };
+        let e = match read_body(&mut r, tag, flags, tag == TAG_FILE) {
+            Ok(e) => e,
+            // the stream ended inside the record's head: nothing of it can be named
+            Err(_) if failed.get() => break,
+            Err(err) => return Err(err),
+        };
+        checker.admit(&e)?;
+        let target =
+            dest.map(|dest| e.path.split('/').fold(dest.to_owned(), |p, part| p.join(part)));
+        if let Some(dest) = dest {
+            check_extracted_length(dest, &e.path)?;
+        }
+        if e.dir {
+            visit(&e.path, None);
+            if let Some(target) = target {
+                fs::create_dir(&target).map_err(io_at("cannot create", &target))?;
+                dirs.push((target, e.meta));
+            }
+            found.dirs += 1;
+            continue;
+        }
+        bytes = bytes.checked_add(e.size).filter(|&t| t <= max_bytes).ok_or(
+            ArchiveError::TooLarge { declared: bytes.saturating_add(e.size), limit: max_bytes },
+        )?;
+        let mut data = (&mut r).take(e.stored);
+        let written = match &target {
+            Some(target) => {
+                let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+                let part = target.with_file_name(format!(
+                    ".{}.cut-short",
+                    name.unwrap_or_else(|| "file".to_owned())
+                ));
+                let result = write_file(&mut data, &e, Some(&part));
+                match result {
+                    Ok(()) => fs::rename(&part, target).map_err(io_at("cannot create", target)),
+                    Err(err) => {
+                        let _ = fs::remove_file(&part);
+                        Err(err)
+                    }
+                }
+            }
+            None => write_file(&mut data, &e, None),
+        };
+        match written {
+            Ok(()) => {
+                if let Some(target) = &target {
+                    apply_meta(target, e.meta, false);
+                }
+                visit(&e.path, Some(e.size));
+                found.files.push((e.path.clone(), e.size));
+            }
+            // the stream ended inside this record: the data that came is not a file
+            Err(_) if failed.get() && data.limit() > 0 => {
+                let got = e.stored - data.limit();
+                found.cut = Some(Cut { path: e.path.clone(), size: e.size, stored: e.stored, got });
+                break;
+            }
+            // anything else (a full disk, a record that breaks a rule) is not a cut stream
+            Err(err) => return Err(err),
+        }
+    }
+    for (path, meta) in dirs.into_iter().rev() {
+        apply_meta(&path, meta, true);
+    }
+    Ok(found)
+}
+
 /// Unpack a whole container read from the start into `dest`, which must not exist.
 ///
 /// Reads the records in order, creating files as it goes, then checks the table

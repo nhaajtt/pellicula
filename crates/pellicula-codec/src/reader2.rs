@@ -294,6 +294,8 @@ struct Pending {
     header: Header2,
     threshold: f32,
     sum: Accumulator,
+    /// Video frame where this frame was first seen.
+    at: u64,
 }
 
 /// What a scan of video frames counted.
@@ -316,7 +318,7 @@ pub struct VideoSource<I> {
     info: StreamInfo,
     pending: Option<Pending>,
     waiting: Vec<Pending>,
-    ready: VecDeque<(u64, Option<Vec<u8>>)>,
+    ready: VecDeque<BodyAt>,
     ended: bool,
     floor: u64,
     stats: ScanStats,
@@ -363,7 +365,7 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> VideoSource<I> {
                         last.1 = body;
                     }
                 }
-                _ => self.ready.push_back((seq, body)),
+                _ => self.ready.push_back((seq, body, p.at)),
             }
         }
     }
@@ -394,7 +396,8 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> VideoSource<I> {
             match &mut self.pending {
                 Some(p) if p.header == header => p.sum.add(&luma),
                 _ => {
-                    let next = Pending { header, threshold, sum: Accumulator::new(&luma) };
+                    let at = self.stats.video_frames - 1;
+                    let next = Pending { header, threshold, sum: Accumulator::new(&luma), at };
                     self.waiting.extend(self.pending.replace(next));
                     if self.waiting.len() >= workers() {
                         self.flush();
@@ -414,6 +417,15 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> VideoSource<I> {
     ///
     /// Whatever the frames fail with.
     pub fn next_body(&mut self) -> io::Result<Option<(u64, Option<Vec<u8>>)>> {
+        Ok(self.next_body_at()?.map(|(seq, body, _)| (seq, body)))
+    }
+
+    /// As [`Self::next_body`], and the number of the video frame (from 0) where it was first seen.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the frames fail with.
+    pub fn next_body_at(&mut self) -> io::Result<Option<BodyAt>> {
         loop {
             if let Some(front) = self.ready.pop_front() {
                 self.floor = front.0 + 1;
@@ -461,6 +473,10 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> BodySource for VideoSource<I> {
         true
     }
 }
+
+/// A body frame as the scan found it: sequence number, payload (`None` if lost), and the
+/// number of the video frame where it was first seen.
+pub type BodyAt = (u64, Option<Vec<u8>>, u64);
 
 /// What the first frames of a video say about the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

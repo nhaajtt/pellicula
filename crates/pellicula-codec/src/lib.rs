@@ -10,6 +10,7 @@
 mod encode2;
 mod modem;
 mod reader2;
+mod salvage2;
 mod seek2;
 mod stream;
 
@@ -21,7 +22,8 @@ pub use stream::{
 
 pub use encode2::{COPY_PARITY, Encode2Error, Encoder2, MAX_AGE_HEADER, Params2, age_header_len};
 pub use reader2::{
-    BodySource, FrameLost, Head, MemorySource, ReadStats, Reader2, ScanStats, StreamInfo, Tail,
-    VideoSource, frame_version, probe_head, probe_tail,
+    BodyAt, BodySource, FrameLost, Head, MemorySource, ReadStats, Reader2, ScanStats, StreamInfo,
+    Tail, VideoSource, frame_version, probe_head, probe_tail,
 };
+pub use salvage2::{Salvage2, SalvageStop};
 pub use seek2::{Anchor, SeekSource, SeekStats, VideoAt};

@@ -301,3 +301,84 @@ fn extra_bytes_match_the_specification() {
     assert_eq!(extra_bytes(Meta::default(), false), [0, 0]);
     assert_eq!(extra_bytes(Meta { mtime: None, exe: true }, true), [0, 0]);
 }
+
+#[test]
+fn salvage_writes_the_complete_files_and_never_a_cut_one() {
+    let t = Tmp::new("salvage");
+    tree(&t.0);
+    let bytes = make(&t.0, true);
+    let mut last_count = 0;
+    let mut cuts_seen = 0;
+    for cut in (0..=bytes.len()).step_by(997).chain([bytes.len()]) {
+        let out = t.0.join(format!("out-{cut}"));
+        let found = container2::salvage(&bytes[..cut], Some(&out), u64::MAX, Some(ID), |_, _| {});
+        if cut < 16 {
+            assert!(found.is_err(), "a head of {cut} bytes is no container");
+            continue;
+        }
+        let found = found.unwrap();
+        assert!(found.files.len() >= last_count, "fewer files with more data at {cut}");
+        last_count = found.files.len();
+        // every file reported is on disk and exactly as it was; nothing else is
+        for (path, size) in &found.files {
+            let got = fs::read(out.join(path)).unwrap();
+            assert_eq!(got.len() as u64, *size);
+            assert_eq!(got, fs::read(t.0.join(path)).unwrap(), "{path} at {cut}");
+        }
+        if let Some(c) = &found.cut {
+            cuts_seen += 1;
+            assert!(!out.join(&c.path).exists(), "{} was written in part at {cut}", c.path);
+            assert!(c.got < c.stored);
+        }
+        let mut on_disk = Vec::new();
+        let mut stack = vec![out.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                assert!(!name.contains("cut-short"), "{name} left behind at {cut}");
+                if entry.file_type().unwrap().is_dir() {
+                    stack.push(entry.path());
+                } else {
+                    on_disk.push(entry.path().strip_prefix(&out).unwrap().to_owned());
+                }
+            }
+        }
+        assert_eq!(on_disk.len(), found.files.len(), "files on disk and reported differ at {cut}");
+    }
+    assert!(cuts_seen > 3, "only {cuts_seen} cuts fell inside a file");
+    let whole =
+        container2::salvage(&bytes[..], Some(&t.0.join("whole")), u64::MAX, Some(ID), |_, _| {})
+            .unwrap();
+    assert!(whole.reached_table && whole.cut.is_none() && whole.files.len() == 4);
+}
+
+#[test]
+fn salvage_refuses_what_is_not_a_cut_stream() {
+    let t = Tmp::new("salvage-refuse");
+    tree(&t.0);
+    let bytes = make(&t.0, true);
+    // a limit smaller than the files, another video's identifier, a head that is no container
+    let small = container2::salvage(&bytes[..], Some(&t.0.join("a")), 10, Some(ID), |_, _| {});
+    assert!(matches!(small, Err(pellicula_archive::ArchiveError::TooLarge { .. })));
+    let other =
+        container2::salvage(&bytes[..], Some(&t.0.join("b")), u64::MAX, Some([1; 8]), |_, _| {});
+    assert!(other.is_err());
+    let mut broken = bytes.clone();
+    broken[0] ^= 0xff;
+    assert!(
+        container2::salvage(&broken[..], Some(&t.0.join("c")), u64::MAX, Some(ID), |_, _| {})
+            .is_err()
+    );
+    // a record that breaks a rule is an error, not the end of the data
+    let mut odd = bytes.clone();
+    odd[16] = 0x7f; // the first record's type byte
+    let walked = container2::salvage(&odd[..], Some(&t.0.join("d")), u64::MAX, Some(ID), |_, _| {});
+    assert!(walked.is_err(), "{walked:?}");
+    // and an existing destination is never written into
+    fs::create_dir(t.0.join("e")).unwrap();
+    assert!(
+        container2::salvage(&bytes[..], Some(&t.0.join("e")), u64::MAX, Some(ID), |_, _| {})
+            .is_err()
+    );
+}

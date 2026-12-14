@@ -13,6 +13,12 @@
   only when all of its bytes came out of the video intact. A file that cannot
   be read is not written and the message says so. A video that cannot be read
   at all ends in one line, not a crash.
+- Format 2: a video whose end is missing (cut off, or the last part never
+  downloaded) used to be refused. Now `decode` writes every file that is whole
+  into the output folder, `list` names them, and the message says where in
+  the video the data can still be read, which file the data stops in (it is
+  not written) and that what follows cannot be named. The exit status is 1,
+  because the result is not complete.
 - Tests: a new test gives `verify` and `decode` hundreds of damaged, truncated
   and hostile versions of a real video (flipped bytes, zeroed ranges, huge box
   sizes, cut ends, inserted and swapped pieces) and requires an exit within a

@@ -9,8 +9,8 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use pellicula_codec::{
-    Encoder2, Layout, MemorySource, Params2, Reader2, StreamInfo, VideoSource, probe_head,
-    probe_tail,
+    Encoder2, Layout, MemorySource, Params2, Reader2, Salvage2, SalvageStop, StreamInfo,
+    VideoSource, probe_head, probe_tail,
 };
 use pellicula_format::header2::{Header2, Kind};
 use pellicula_format::layout2::Plan;
@@ -282,4 +282,61 @@ fn drawn_frames_read_back_through_the_modem_with_hold_and_loss() {
         r.read_to_end(&mut out).unwrap();
         assert_eq!(out, bytes, "cut {cut:?}");
     }
+}
+
+#[test]
+fn a_stream_with_its_end_cut_gives_its_start_and_rebuilds_full_superblocks() {
+    let p = params(3, 2, 3); // superblocks of 9 data frames and 6 parity frames: 15 frames each
+    let payload = p.layout.payload_len();
+    let bytes = data(30 * payload + 77, 9); // 31 data frames: 9, 9, 9 and 4
+    let mut enc = Encoder2::new(&bytes[..], p).unwrap();
+    let mut video: Vec<Vec<u8>> = Vec::new();
+    while let Some(luma) = enc.next_frame().unwrap() {
+        video.push(luma);
+    }
+    let info = StreamInfo {
+        layout: p.layout,
+        stream_id: p.stream_id,
+        k: p.k,
+        m: p.m,
+        depth: p.depth,
+        hold: 1,
+        stream_len: 0,
+        copy: Vec::new(),
+    };
+    let salvage = |v: Vec<Vec<u8>>| -> (Vec<u8>, SalvageStop) {
+        let mut s = Salvage2::new(v.into_iter().map(Ok::<_, std::io::Error>), info.clone());
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        (out, s.stop())
+    };
+    // two whole superblocks
+    let (out, stop) = salvage(video[..30].to_vec());
+    assert_eq!((out.len(), stop.data_frames), (18 * payload, 18));
+    assert_eq!(out, bytes[..18 * payload]);
+    // five data frames of the third, no parity yet
+    let (out, stop) = salvage(video[..35].to_vec());
+    assert_eq!(out, bytes[..23 * payload]);
+    assert_eq!(stop.data_frames, 23);
+    // a data frame of the first lost: rebuilt from its group, because later frames show it was full
+    let mut v = video[..35].to_vec();
+    v.remove(4);
+    let (out, stop) = salvage(v);
+    assert_eq!(out, bytes[..23 * payload]);
+    assert_eq!(stop.rebuilt, 1);
+    // a data frame lost in the last superblock seen, which has no parity: the stream ends there
+    let mut v = video[..35].to_vec();
+    v.remove(33);
+    let (out, _) = salvage(v);
+    assert_eq!(out, bytes[..21 * payload]);
+    // into the short last superblock
+    let (out, _) = salvage(video[..47].to_vec());
+    assert_eq!(out, bytes[..29 * payload]);
+    // more frames of one group lost than it has parity: it ends at the first data frame gone
+    let mut v = video[..35].to_vec();
+    for at in [7, 4, 1] {
+        v.remove(at); // all three of group 1 of the first superblock, m = 2
+    }
+    let (out, _) = salvage(v);
+    assert_eq!(out, bytes[..payload]);
 }

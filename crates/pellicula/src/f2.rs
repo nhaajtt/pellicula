@@ -7,6 +7,7 @@
 //! and the files lie in ([`SeekSource`]).
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use pellicula_archive::container2::{self, Entry, Index};
 use pellicula_codec::{
-    Anchor, DecodeStats, FRAME_LEN, Layout, Reader2, SeekSource, StreamInfo, VideoAt,
+    Anchor, DecodeStats, FRAME_LEN, Layout, Reader2, Salvage2, SeekSource, StreamInfo, VideoAt,
     VideoSource as FrameSource, frame_version, probe_head, probe_tail,
 };
 
@@ -129,10 +130,37 @@ fn probe(ffmpeg: &OsStr, input: &Path, meter: &Meter) -> Result<(StreamInfo, Edg
         }
         seconds *= 4.0;
     }
-    bail!(
-        "the end of the video is missing or unreadable: the length of the stream is not known, \
-         and so nothing can be opened (reading what is complete from the start is not built yet)"
-    )
+    let info = StreamInfo {
+        layout,
+        stream_id: head.stream_id,
+        k: head.k,
+        m: head.m,
+        depth: head.depth,
+        hold: head.hold,
+        stream_len: 0,
+        copy: Vec::new(),
+    };
+    Err(EndMissing(Box::new(info)).into())
+}
+
+/// The video has no final frame: the length of the stream is not known and the table is gone.
+/// What is known of the stream is kept, for reading it from the start.
+#[derive(Debug)]
+struct EndMissing(Box<StreamInfo>);
+
+impl std::fmt::Display for EndMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the end of the video is missing or unreadable: the length of the stream is not \
+             known and the table is gone (`decode` still writes the files that are complete)",
+        )
+    }
+}
+
+impl std::error::Error for EndMissing {}
+
+fn end_is_missing(error: &anyhow::Error) -> Option<StreamInfo> {
+    error.downcast_ref::<EndMissing>().map(|e| (*e.0).clone())
 }
 
 /// Frames of a video from any time on, for [`SeekSource`].
@@ -269,7 +297,23 @@ pub(crate) fn decode(
 ) -> Result<Recovered> {
     let input = one_video(inputs)?;
     ensure!(!output.exists(), "{} already exists", output.display());
-    let (info, _) = probe(ffmpeg, input, meter)?;
+    let (info, _) = match probe(ffmpeg, input, meter) {
+        Ok(found) => found,
+        Err(e) => match end_is_missing(&e) {
+            Some(info) => {
+                let walk = Walk {
+                    ffmpeg,
+                    input,
+                    info: &info,
+                    output: Some(output),
+                    identities,
+                    max_bytes,
+                };
+                bail!("{}", salvage(&walk, meter, |_, _| {})?);
+            }
+            None => return Err(e),
+        },
+    };
     let mut unpacked = None;
     into_place(output, |partial| {
         let reader = Reader2::new(info.clone(), source(ffmpeg, input, &info, Some(meter))?)?;
@@ -322,7 +366,20 @@ pub(crate) fn list(
                 listed_frames: Some(meter.done()),
             });
         }
-        Err(Failure::Fatal(e)) => return Err(e),
+        Err(Failure::Fatal(e)) => match end_is_missing(&e) {
+            Some(info) => {
+                let walk = Walk {
+                    ffmpeg,
+                    input,
+                    info: &info,
+                    output: None,
+                    identities,
+                    max_bytes: u64::MAX,
+                };
+                bail!("{}", salvage(&walk, meter, &mut visit)?);
+            }
+            None => return Err(e),
+        },
         Err(Failure::Fallback(_)) => {}
     }
     let (info, _) = probe(ffmpeg, input, meter)?;
@@ -413,4 +470,75 @@ pub(crate) fn verify(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> Resul
         io::copy(&mut reader, &mut io::sink()).context("a data frame is lost beyond repair")?;
     let stats = DecodeStats { video_frames: meter.done(), ..stats_of(&info, &reader) };
     Ok(Health { bytes, stats })
+}
+
+/// `h:mm:ss` for a number of seconds.
+fn clock(seconds: f64) -> String {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::as_conversions)]
+    let whole = seconds.max(0.0) as u64;
+    format!("{}:{:02}:{:02}", whole / 3600, whole / 60 % 60, whole % 60)
+}
+
+/// What can be read of a video whose end is gone: the records from the start of the
+/// stream. Complete files are written into `output` (when given); the file the data
+/// stops in is not. Returns what was found and the words to tell the user.
+struct Walk<'a> {
+    ffmpeg: &'a OsStr,
+    input: &'a Path,
+    info: &'a StreamInfo,
+    output: Option<&'a Path>,
+    identities: &'a [Box<dyn age::Identity>],
+    max_bytes: u64,
+}
+
+fn salvage(walk: &Walk<'_>, meter: &Meter, visit: impl FnMut(&str, Option<u64>)) -> Result<String> {
+    let Walk { ffmpeg, input, info, output, identities, max_bytes } = *walk;
+    let frames = Frames { video: Some(VideoReader::open(ffmpeg, input)?), meter: Some(meter) };
+    let mut reader = Salvage2::new(frames, info.clone());
+    let walked = {
+        let stream = open_stream(&mut reader, identities)?;
+        container2::salvage(stream, output, max_bytes, Some(info.stream_id), visit).map_err(explain)
+    };
+    let found = match walked {
+        Ok(found) => found,
+        Err(e) => {
+            if let Some(output) = output {
+                let _ = fs::remove_dir_all(output);
+            }
+            return Err(e);
+        }
+    };
+    let stop = reader.stop();
+    let fps = probe::timing(ffmpeg, input).map_or(30.0, |(_, fps)| fps);
+    #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+    let upto = clock((stop.last_seen_at + u64::from(info.hold)) as f64 / fps);
+    let names = |list: &[String]| {
+        let shown = list.iter().take(12).cloned().collect::<Vec<_>>().join(", ");
+        match list.len().checked_sub(12) {
+            Some(more) if more > 0 => format!("{shown} and {more} more"),
+            _ => shown,
+        }
+    };
+    let whole: Vec<String> = found.files.iter().map(|(path, _)| path.clone()).collect();
+    let mut said = format!(
+        "the video has no end: its last frames are missing or unreadable, and with them the \
+         table of contents. The data can be read up to {upto} of the video. Whole files: {}",
+        if whole.is_empty() {
+            "none".to_owned()
+        } else {
+            format!("{} ({})", whole.len(), names(&whole))
+        }
+    );
+    if let Some(cut) = &found.cut {
+        let _ = write!(
+            said,
+            ". Cut short and not written: {} ({} of {} bytes came)",
+            cut.path, cut.got, cut.stored
+        );
+    }
+    said.push_str(". Files after that point cannot be named or recovered");
+    if let Some(output) = output {
+        let _ = write!(said, ". The whole files are in {}", output.display());
+    }
+    Ok(said)
 }
