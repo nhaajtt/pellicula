@@ -27,8 +27,9 @@
   were there come back.
 - `docs/HOSTS.md` has a survival matrix: every preset through H.264, VP9,
   AV1 and HEVC at 1080p and 720p, and again after a second re-encode. It
-  shows that `fast` needs about 21 Mbit/s at 720p, not 11 as at 1080p, and
-  that SVT-AV1 never gave a readable video. The README, the app and the
+  shows that `fast` needs about 21 Mbit/s at 720p, not 11 as at 1080p, that
+  VP9 (and AV1 at the lower presets) have no limit within the range the encoders allow at 1080p, and
+  that AV1 results depend heavily on the encoder. The README, the app and the
   presets now say what the table shows, and CI re-tests the H.264 promises.
 - `fetch` asks for any stream but AV1 first.
 - README: uploading may go against a host's terms, `fetch` automates

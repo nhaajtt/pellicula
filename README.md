@@ -164,9 +164,11 @@ The bitrates are the lowest that decoded cleanly after a re-encode with x264
 the cliff is abrupt, and it depends on the picture size, so a host that
 serves a small copy of your video can break a `fast` upload that its large
 copy keeps. [docs/HOSTS.md](docs/HOSTS.md) has the whole table: VP9, HEVC and
-AV1, a second re-encode in a row, and the settings behind each number. In
-that test SVT-AV1 never gave a readable video, so if a host serves only AV1,
-expect to lose the data. `fetch` asks for anything but AV1 first.
+AV1, a second re-encode in a row, and the settings behind each number. VP9
+and AV1 could not be pushed to a limit at 1080p (the lowest quality the
+encoders accept still decoded), so there the table says "no limit found in
+the tested range"; AV1 results differ between encoders by a factor of two or
+more, so `fetch` asks for anything but AV1 first.
 
 Two real samples agree with the default: a 1080p video of 4-pixel cells
 downloaded from YouTube was served at 10.7 Mbit/s with every one of its 8.4

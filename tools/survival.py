@@ -23,7 +23,7 @@ PRESETS = {"safe": 29_000, "balanced": 88_000, "fast": 350_000, "max": 700_000} 
 # lowest); the table says what bitrate came out.
 RATE = [0.6, 1.1, 1.6, 2.7, 4, 6, 8, 10.5, 14, 21, 30]
 CRF = [63, 60, 57, 54, 51, 48, 45, 42, 39, 36, 33]
-LADDERS = {"h264": RATE, "hevc": RATE, "vp9": CRF, "av1": CRF}
+LADDERS = {"h264": RATE, "hevc": RATE, "vp9": CRF, "av1": CRF, "aom": CRF}
 
 
 def run(args, **kw):
@@ -49,6 +49,8 @@ def encoder_args(codec, setting, pass_no, log):
                 "-crf", str(setting)]  # one pass, constant quality
     elif codec == "av1":
         return ["-c:v", "libsvtav1", "-preset", "8", "-crf", str(setting)]  # one pass, constant quality
+    elif codec == "aom":
+        return ["-c:v", "libaom-av1", "-cpu-used", "8", "-row-mt", "1", "-b:v", "0", "-crf", str(setting)]
     else:
         raise SystemExit(f"unknown codec {codec}")
     return base + ["-pass", str(pass_no), "-passlogfile", str(log)]
@@ -75,6 +77,10 @@ def verify(pellicula, video):
     text = r.stdout + r.stderr
     m = re.search(r"worst group missing (\d+) of the (\d+)", text)
     missing, total = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+    if "FFmpeg could not read" in text or "ffmpeg" in text.lower() and "Error while" in text:
+        # FFmpeg itself refused the file: the instrument is broken, not the
+        # video worn. Never record this as a result.
+        raise SystemExit(f"FFmpeg could not read {video}; stopping so nothing is recorded as wear:\n{text.strip()}")
     if r.returncode == 0:
         return {"result": "ok", "missing": missing, "of": total}
     if "more than half" in text:
@@ -174,7 +180,7 @@ def table():
     """Markdown for docs/HOSTS.md from docs/survival.json."""
     r = json.loads(RESULTS.read_text())
     names = {"h264": "H.264 (x264, two-pass)", "hevc": "HEVC (x265, VBV)", "vp9": "VP9 (libvpx, crf)",
-             "av1": "AV1 (SVT-AV1, crf)"}
+             "av1": "AV1 (SVT-AV1, crf)", "aom": "AV1 (libaom, crf)"}
     lines = [f"Measured {r['date']} with {r['ffmpeg'].split(' Copyright')[0]}, {r['seconds']}-second samples.", "",
              "| Preset | Codec | Picture | Lowest setting that decoded cleanly | Bitrate that came out | Same, after a second pass | Next rung up |",
              "|---|---|---|---|---|---|---|"]
@@ -187,6 +193,8 @@ def table():
             continue
         at = rungs[str(c["cliff"])]
         label = f"{c['cliff']} Mbit/s asked" if c["setting"] == "bitrate" else f"crf {c['cliff']}"
+        if c["cliff"] == LADDERS[c["codec"]][0] and at.get("twice") in (None, "ok"):
+            label = f"no limit found down to {label}"
         twice = at.get("twice", "not tried")
         ladder = LADDERS[c["codec"]]
         i = ladder.index(c["cliff"])
@@ -218,7 +226,8 @@ def main():
     ap.add_argument("work", type=Path)
     ap.add_argument("--pellicula", default=os.environ.get("PELLICULA", "pellicula"))
     ap.add_argument("--seconds", type=int, default=10)
-    ap.add_argument("--codecs", default="h264,vp9,av1,hevc")
+    ap.add_argument("--codecs", default="h264,vp9,av1,aom,hevc")
+    ap.add_argument("--merge", action="store_true", help="keep the cells of codecs not run now")
     ap.add_argument("--heights", default="1080,720")
     ap.add_argument("--presets", default="safe,balanced,fast,max")
     a = ap.parse_args()
@@ -230,6 +239,11 @@ def main():
         check(os.path.abspath(a.pellicula), a.work, a.seconds)
         return
     res = full(os.path.abspath(a.pellicula), a.work, a.seconds, a.codecs.split(","), [int(h) for h in a.heights.split(",")], a.presets.split(","))
+    if a.merge and RESULTS.exists():
+        old = json.loads(RESULTS.read_text())
+        ran = set(a.codecs.split(","))
+        res["cells"] = [c for c in old["cells"] if c["codec"] not in ran] + res["cells"]
+        res["ffmpeg"] = old["ffmpeg"] if old["ffmpeg"] == res["ffmpeg"] else res["ffmpeg"]
     res["promises"] = promises_from(res)
     RESULTS.write_text(json.dumps(res, indent=1) + "\n")
     print(json.dumps(res, indent=1))
