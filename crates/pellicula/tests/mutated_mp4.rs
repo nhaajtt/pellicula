@@ -6,7 +6,7 @@
 //! in time without a panic, and `decode` must either restore exactly what
 //! was stored or fail and leave nothing behind.
 //!
-//! `PELLICULA_MUTATIONS` sets how many files are tried (24 by default; a
+//! `PELLICULA_MUTATIONS` sets how many files are tried (8 by default; a
 //! long run uses hundreds) and `PELLICULA_MEMORY_MB`, on Linux with
 //! `prlimit` installed, caps the address space of the program and of FFmpeg.
 //! Needs `ffmpeg`; skipped without it unless `PELLICULA_REQUIRE_FFMPEG` is set.
@@ -150,7 +150,7 @@ fn damaged_and_hostile_videos_end_in_time_without_a_panic_or_partial_output() {
         return;
     }
     let count: usize =
-        std::env::var("PELLICULA_MUTATIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+        std::env::var("PELLICULA_MUTATIONS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mutated-mp4");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("album")).unwrap();

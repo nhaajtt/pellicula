@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use common::{
-    Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all, reference_python,
+    Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all, reference_python, shared,
 };
 
 const BIG: [&str; 4] = ["big1.bin", "big2.bin", "big3.bin", "big4.bin"];
@@ -121,11 +121,29 @@ fn assert_partial(run: &Run, files: &[(String, Vec<u8>)], label: &str) -> Vec<St
 
 type Files = Vec<(String, Vec<u8>)>;
 
+/// The video names `stem.NNN.mp4` of a folder, in order.
+fn volumes_of(dir: &Path, stem: &str) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            n.starts_with(&format!("{stem}.0"))
+                && Path::new(n).extension().is_some_and(|e| e == "mp4")
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// The album encoded in volumes once for the file; each test gets a copy to cut up.
 fn set(name: &str) -> (Scratch, Files, Vec<String>) {
-    let s = Scratch::new(name);
-    let files = write_album(&s.0, "album");
-    let volumes = encode(&s.0, "album", "a.mp4");
-    (s, files, volumes)
+    let shared = shared("volumes", |d| {
+        write_album(d, "album");
+        encode(d, "album", "a.mp4");
+    });
+    let s = Scratch::copy_of(name, &shared);
+    let volumes = volumes_of(&s.0, "a");
+    (s, files(), volumes)
 }
 
 #[test]
@@ -184,13 +202,17 @@ fn volumes_in_any_order_under_any_name_give_everything_back() {
     assert!(one.written == vec![("big3.bin".to_owned(), files[6].1.clone())], "{}", one.err);
 }
 
-#[test]
-fn a_missing_volume_costs_only_the_files_in_it_and_the_list_names_all() {
+/// Every volume in turn is the one that is missing when `all` is set; otherwise the first and
+/// one in the middle stand for the rest, and every third file is asked for alone.
+fn one_volume_missing(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let (s, files, vols) = set("f2-vol-missing");
+    let (s, files, vols) = set(if all { "f2-vol-missing-all" } else { "f2-vol-missing" });
     for gone in 0..vols.len() - 1 {
+        if !all && gone != 0 && gone != vols.len() / 2 {
+            continue;
+        }
         let rest: Vec<&str> =
             vols.iter().enumerate().filter(|&(i, _)| i != gone).map(|(_, n)| n.as_str()).collect();
         let label = format!("volume {} missing", gone + 1);
@@ -212,6 +234,9 @@ fn a_missing_volume_costs_only_the_files_in_it_and_the_list_names_all() {
         }
         // --only agrees with the full decode, file by file
         for (n, (name, _)) in files.iter().enumerate() {
+            if !all && n % 3 != 0 {
+                continue;
+            }
             let one = decode(
                 &s.0,
                 &rest,
@@ -222,6 +247,18 @@ fn a_missing_volume_costs_only_the_files_in_it_and_the_list_names_all() {
             assert_eq!(one.code, Some(i32::from(!whole)), "{label}: {name}: {}", one.err);
         }
     }
+}
+
+#[test]
+fn a_missing_volume_costs_only_the_files_in_it_and_the_list_names_all() {
+    one_volume_missing(false);
+}
+
+/// Every volume in turn, every file alone: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: every volume of the set in turn; run before a release"]
+fn each_volume_missing_in_turn_costs_only_the_files_in_it() {
+    one_volume_missing(true);
 }
 
 #[test]
@@ -271,7 +308,14 @@ fn volumes_of_two_sets_are_refused_and_nothing_is_written() {
     }
     let (s, files, vols) = set("f2-vol-mixed");
     // the same files again: another encode, another set, the same names inside
-    let other = encode(&s.0, "album", "b.mp4");
+    let other_set = shared("volumes-other", |d| {
+        write_album(d, "album");
+        encode(d, "album", "b.mp4");
+    });
+    for name in volumes_of(&other_set, "b") {
+        fs::copy(other_set.join(&name), s.0.join(&name)).unwrap();
+    }
+    let other = volumes_of(&s.0, "b");
     assert_eq!(other.len(), vols.len());
     let mut mixed: Vec<&str> = vols.iter().map(String::as_str).collect();
     mixed[1] = &other[1];

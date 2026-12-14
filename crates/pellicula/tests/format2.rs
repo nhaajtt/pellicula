@@ -3,68 +3,15 @@
 
 #![allow(clippy::unwrap_used, clippy::cast_possible_truncation, clippy::as_conversions)]
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Command;
+
+use common::{Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all};
+use std::sync::OnceLock;
 use std::time::{Duration, UNIX_EPOCH};
-
-fn have_ffmpeg() -> bool {
-    let found = Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
-    assert!(
-        found || std::env::var_os("PELLICULA_REQUIRE_FFMPEG").is_none(),
-        "ffmpeg is required but was not found"
-    );
-    found
-}
-
-fn pellicula(args: &[&str], dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pellicula")).args(args).current_dir(dir).output().unwrap()
-}
-
-fn ok(args: &[&str], dir: &Path) -> String {
-    let out = pellicula(args, dir);
-    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap()
-}
-
-fn ffmpeg(args: &[&str], dir: &Path) {
-    let status = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .unwrap();
-    assert!(status.success(), "ffmpeg {args:?}");
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn noise(len: usize, seed: u32) -> Vec<u8> {
-    let mut x = 0x9E37_79B9_u32 ^ seed;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            x as u8
-        })
-        .collect()
-}
 
 fn make_album(dir: &Path) {
     let album = dir.join("album");
@@ -151,8 +98,8 @@ fn survives_a_re_encode_and_a_cut_at_the_start() {
     // the first second (10 frames of the video at hold 3) cut away
     ffmpeg(
         &[
-            "-ss", "1", "-i", "a.mp4", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
-            "cut.mp4",
+            "-ss", "1", "-i", "a.mp4", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12",
+            "-pix_fmt", "yuv420p", "cut.mp4",
         ],
         &s.0,
     );
@@ -206,36 +153,25 @@ fn make_set(dir: &Path) -> Vec<String> {
     names
 }
 
-fn encode_set(dir: &Path) -> Vec<String> {
-    let names = make_set(dir);
-    let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-    let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
-    ok(&[&args[..], &shape[..]].concat(), dir);
-    names
-}
+/// The album of `make_set` encoded once for all the tests of this file that read parts of a
+/// video (every one of them then cuts or re-encodes its own copy), and the names in it.
+static SET: OnceLock<Vec<String>> = OnceLock::new();
 
-fn read_all(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut found = Vec::new();
-    let mut stack = vec![dir.to_owned()];
-    while let Some(here) = stack.pop() {
-        for entry in fs::read_dir(&here).unwrap() {
-            let entry = entry.unwrap();
-            if entry.file_type().unwrap().is_dir() {
-                stack.push(entry.path());
-            } else {
-                let rel =
-                    entry.path().strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
-                found.push((rel, fs::read(entry.path()).unwrap()));
-            }
-        }
-    }
-    found.sort();
-    found
+fn encode_set(dir: &Path) -> Vec<String> {
+    let shared = common::shared("f2-set", |d| {
+        let names = make_set(d);
+        let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
+        let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
+        ok(&[&args[..], &shape[..]].concat(), d);
+        let _ = SET.set(names);
+    });
+    common::copy_dir(&shared, dir);
+    SET.get().cloned().unwrap()
 }
 
 /// `--only` gives, for every file of the set and for every folder, exactly what the full
 /// decode gives, from fewer frames; `list` agrees with the full decode on the names.
-fn only_is_the_same_as_everything(dir: &Path, video: &str, names: &[String]) {
+fn only_is_the_same_as_everything(dir: &Path, video: &str, names: &[String], all: bool) {
     let whole_out = format!("whole-{video}");
     let said = ok(&["decode", video, &whole_out, "-P", "pw.txt"], dir);
     let whole = frames_said(&said);
@@ -253,6 +189,9 @@ fn only_is_the_same_as_everything(dir: &Path, video: &str, names: &[String]) {
         frames_said(&listed)
     );
     for (i, name) in names.iter().enumerate() {
+        if !all && i % 3 != 0 {
+            continue; // every third file stands for the rest; `all` asks for each
+        }
         let out = format!("one-{video}-{i}");
         let said =
             ok(&["decode", video, &out, "-P", "pw.txt", "--only", &format!("album/{name}")], dir);
@@ -266,6 +205,9 @@ fn only_is_the_same_as_everything(dir: &Path, video: &str, names: &[String]) {
     }
     // by folder
     for folder in ["日本語", "a/b", "a"] {
+        if !all && folder == "a" {
+            continue;
+        }
         let out = format!("dir-{video}-{}", folder.len());
         ok(&["decode", video, &out, "-P", "pw.txt", "--only", &format!("album/{folder}")], dir);
         let prefix = format!("album/{folder}/");
@@ -290,15 +232,14 @@ fn only_and_list_are_the_same_as_a_full_decode_on_a_clean_video() {
     }
     let s = Scratch::new("f2-only-clean");
     let names = encode_set(&s.0);
-    only_is_the_same_as_everything(&s.0, "a.mp4", &names);
+    only_is_the_same_as_everything(&s.0, "a.mp4", &names, true);
 }
 
-#[test]
-fn only_is_the_same_with_a_piece_cut_out_of_the_middle() {
+fn only_is_the_same_with_a_piece_cut_out_of_the_middle_with(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-only-hole");
+    let s = Scratch::new(if all { "f2-only-hole-all" } else { "f2-only-hole" });
     let names = encode_set(&s.0);
     // 1.5 s = 45 video frames = 15 frames of the stream out of the middle: inside D * m = 18
     ffmpeg(
@@ -309,6 +250,8 @@ fn only_is_the_same_with_a_piece_cut_out_of_the_middle() {
             "select='not(between(t,18,19.5))',setpts=N/FRAME_RATE/TB",
             "-c:v",
             "libx264",
+            "-preset",
+            "veryfast",
             "-crf",
             "12",
             "-pix_fmt",
@@ -317,42 +260,76 @@ fn only_is_the_same_with_a_piece_cut_out_of_the_middle() {
         ],
         &s.0,
     );
-    only_is_the_same_as_everything(&s.0, "hole.mp4", &names);
+    only_is_the_same_as_everything(&s.0, "hole.mp4", &names, all);
 }
 
 #[test]
-fn only_is_the_same_after_a_change_of_frame_rate() {
+fn only_is_the_same_with_a_piece_cut_out_of_the_middle() {
+    only_is_the_same_with_a_piece_cut_out_of_the_middle_with(false);
+}
+
+/// Every file and folder alone on the same damaged video: slow, run before a release.
+#[test]
+#[ignore = "slow: every file alone on a damaged video; run before a release"]
+fn only_is_the_same_with_a_piece_cut_out_of_the_middle_for_every_file() {
+    only_is_the_same_with_a_piece_cut_out_of_the_middle_with(true);
+}
+
+fn only_is_the_same_after_a_change_of_frame_rate_with(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-only-fps");
+    let s = Scratch::new(if all { "f2-only-fps-all" } else { "f2-only-fps" });
     let names = encode_set(&s.0);
     // 30 to 25 frames a second: every frame of the stream was shown 3 times, now 2 or 3
     ffmpeg(
         &[
-            "-i", "a.mp4", "-vf", "fps=25", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
-            "slow.mp4",
+            "-i", "a.mp4", "-vf", "fps=25", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12",
+            "-pix_fmt", "yuv420p", "slow.mp4",
         ],
         &s.0,
     );
-    only_is_the_same_as_everything(&s.0, "slow.mp4", &names);
+    only_is_the_same_as_everything(&s.0, "slow.mp4", &names, all);
+}
+
+#[test]
+fn only_is_the_same_after_a_change_of_frame_rate() {
+    only_is_the_same_after_a_change_of_frame_rate_with(false);
+}
+
+/// Every file and folder alone on the same damaged video: slow, run before a release.
+#[test]
+#[ignore = "slow: every file alone on a damaged video; run before a release"]
+fn only_is_the_same_after_a_change_of_frame_rate_for_every_file() {
+    only_is_the_same_after_a_change_of_frame_rate_with(true);
+}
+
+fn only_is_the_same_when_the_first_second_is_cut_with(all: bool) {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new(if all { "f2-only-start-all" } else { "f2-only-start" });
+    let names = encode_set(&s.0);
+    ffmpeg(
+        &[
+            "-ss", "1", "-i", "a.mp4", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12",
+            "-pix_fmt", "yuv420p", "cut.mp4",
+        ],
+        &s.0,
+    );
+    only_is_the_same_as_everything(&s.0, "cut.mp4", &names, all);
 }
 
 #[test]
 fn only_is_the_same_when_the_first_second_is_cut() {
-    if !have_ffmpeg() {
-        return;
-    }
-    let s = Scratch::new("f2-only-start");
-    let names = encode_set(&s.0);
-    ffmpeg(
-        &[
-            "-ss", "1", "-i", "a.mp4", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
-            "cut.mp4",
-        ],
-        &s.0,
-    );
-    only_is_the_same_as_everything(&s.0, "cut.mp4", &names);
+    only_is_the_same_when_the_first_second_is_cut_with(false);
+}
+
+/// Every file and folder alone on the same damaged video: slow, run before a release.
+#[test]
+#[ignore = "slow: every file alone on a damaged video; run before a release"]
+fn only_is_the_same_when_the_first_second_is_cut_for_every_file() {
+    only_is_the_same_when_the_first_second_is_cut_with(true);
 }
 
 /// A video that cannot be read ends in one clear sentence, soon, with no panic.
@@ -466,16 +443,18 @@ fn salvage_is_exact(dir: &Path, video: &str, names: &[String], label: &str) -> V
     on_disk
 }
 
-#[test]
-fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing() {
+fn end_cut_off(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-salvage");
+    let s = Scratch::new(if all { "f2-salvage-all" } else { "f2-salvage" });
     let names = encode_set(&s.0);
     let started = std::time::Instant::now();
     let mut before: Vec<String> = Vec::new();
     for t in ["2", "6", "10", "14", "18"] {
+        if !all && t != "6" && t != "18" {
+            continue; // two cuts (the second is used below) stand for the five; `all` takes each
+        }
         ffmpeg(&["-i", "a.mp4", "-c", "copy", "-t", t, &format!("short-{t}.mp4")], &s.0);
         let now = salvage_is_exact(&s.0, &format!("short-{t}.mp4"), &names, t);
         assert!(before.iter().all(|f| now.contains(f)), "cut at {t} s lost {before:?} -> {now:?}");
@@ -491,6 +470,8 @@ fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing(
             "fps=25",
             "-c:v",
             "libx264",
+            "-preset",
+            "veryfast",
             "-crf",
             "12",
             "-pix_fmt",
@@ -504,23 +485,16 @@ fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing(
     assert!(started.elapsed() < Duration::from_secs(600));
 }
 
-fn cut_out(dir: &Path, from: &str, to: &str, name: &str) {
-    ffmpeg(
-        &[
-            "-i",
-            "a.mp4",
-            "-vf",
-            &format!("select='not(between(t,{from},{to}))',setpts=N/FRAME_RATE/TB"),
-            "-c:v",
-            "libx264",
-            "-crf",
-            "12",
-            "-pix_fmt",
-            "yuv420p",
-            name,
-        ],
-        dir,
-    );
+#[test]
+fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing() {
+    end_cut_off(false);
+}
+
+/// Five places for the cut: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: five cuts in turn; run before a release"]
+fn a_video_cut_off_at_each_of_five_places_gives_every_whole_file() {
+    end_cut_off(true);
 }
 
 #[test]
@@ -646,18 +620,20 @@ fn a_format_2_video_has_a_key_frame_often_enough_to_read_parts_of_it() {
 /// Cut a window out of the video, decode: every file the map does not name comes back byte for
 /// byte, the ones it names are listed as damaged and not written, the last line and the exit
 /// code say it is not everything.
-#[test]
-fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
+fn hole_beyond_repair(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-partial");
+    let s = Scratch::new(if all { "f2-partial-all" } else { "f2-partial" });
     let names = encode_set(&s.0);
     let originals = read_all(&s.0.join("album"));
     let mut saw_damage = 0;
     for (n, (from, to)) in
         [("0", "4.5"), ("8", "12.5"), ("18", "22.5"), ("30", "34.5")].iter().enumerate()
     {
+        if !all && n != 1 && n != 2 {
+            continue; // two of the four places stand for them; `all` takes each
+        }
         let video = format!("hole-{n}.mp4");
         cut_out(&s.0, from, to, &video);
         let map = pellicula(&["verify", &video, "--map", "-P", "pw.txt"], &s.0);
@@ -689,8 +665,7 @@ fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
                 .into_iter()
                 .map(|(p, bytes)| {
                     let p = p.trim_start_matches("album/").to_owned();
-                    let want =
-                        originals.iter().find(|(o, _)| *o == p).expect("a file not in the set");
+                    let want = originals.iter().find(|(o, _)| *o == p).unwrap();
                     assert!(want.1 == bytes, "{video}: {p} is written but is not what was stored");
                     p
                 })
@@ -733,6 +708,18 @@ fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
         );
     }
     assert!(saw_damage >= 2, "only {saw_damage} windows hit files; the test shows nothing");
+}
+
+#[test]
+fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
+    hole_beyond_repair(false);
+}
+
+/// Four places for the hole: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: four holes in turn; run before a release"]
+fn a_hole_beyond_repair_in_each_of_four_places_gives_back_every_whole_file() {
+    hole_beyond_repair(true);
 }
 
 /// A video whose container gives no length (no index to jump by) is readable: `--only` says

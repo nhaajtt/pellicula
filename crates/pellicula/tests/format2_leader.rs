@@ -47,6 +47,22 @@ fn encode(dir: &Path, name: &str, extra: &[&str]) {
     );
 }
 
+/// The album with the leader, encoded once for the file: every test gets a copy.
+fn with_leader(name: &str) -> (Scratch, Vec<(String, Vec<u8>)>) {
+    let shared = common::shared("leader-a", |d| {
+        album(d);
+        encode(d, "a.mp4", &[]);
+    });
+    let s = Scratch::copy_of(name, &shared);
+    let files = {
+        let probe = Scratch::new(&format!("{name}-files"));
+        let files = album(&probe.0);
+        drop(probe);
+        files
+    };
+    (s, files)
+}
+
 /// The first `seconds` of a video as pictures at 1920x1080, grey.
 struct Pictures {
     child: std::process::Child,
@@ -114,9 +130,7 @@ fn every_video_begins_with_the_description_and_still_reads() {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-leader");
-    let files = album(&s.0);
-    encode(&s.0, "a.mp4", &[]);
+    let (s, files) = with_leader("f2-leader");
     assert_eq!(description(&s.0, "a.mp4").as_deref(), Some(FORMAT_CARD), "not in the video");
     decoded_equals(&s.0, &["a.mp4"], "out", &files, &[]);
     // a listing and one file, which jump by the table over the leader
@@ -151,19 +165,20 @@ fn every_video_begins_with_the_description_and_still_reads() {
     assert!(with > without);
 }
 
-/// Leader frames cut off: everything but the leader is read, every way there is.
-#[test]
-fn cutting_the_leader_off_costs_nothing_but_the_leader() {
+/// Leader frames cut off: everything but the leader is read, every way there is. `all` tries
+/// five cut ends; otherwise the middle of the first card and the end of the leader stand for them.
+fn cut_the_leader(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-leader-cut");
-    let files = album(&s.0);
-    encode(&s.0, "a.mp4", &[]);
+    let (s, files) = with_leader("f2-leader-cut");
     // 5 s + 10 s + 10 s of cards, then 38 frames shown 3 times at the 30 fps of the safe setting
     let leader_end = 25.0 + 38.0 * 3.0 / 30.0;
     // the cut ends: in the first card, in the second, in the third, in the description, at the end of the leader
     for (n, end) in [2.0, 7.5, 17.0, 26.0, leader_end - 0.02].into_iter().enumerate() {
+        if !all && n != 1 && n != 4 {
+            continue;
+        }
         let video = format!("cut{n}.mp4");
         cut_out(&s.0, "0", &format!("{end:.3}"), &video);
         if n == 4 {
@@ -178,15 +193,25 @@ fn cutting_the_leader_off_costs_nothing_but_the_leader() {
     }
 }
 
+#[test]
+fn cutting_the_leader_off_costs_nothing_but_the_leader() {
+    cut_the_leader(false);
+}
+
+/// Five cut ends: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: five re-encodes of the cut video; run before a release"]
+fn cutting_into_every_part_of_the_leader_costs_nothing_but_the_leader() {
+    cut_the_leader(true);
+}
+
 /// The description is read after a video site's re-encodes (what the chapter says it survives).
 #[test]
 fn the_description_survives_what_a_video_site_does() {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-leader-site");
-    let files = album(&s.0);
-    encode(&s.0, "a.mp4", &[]);
+    let (s, files) = with_leader("f2-leader-site");
     for (name, height, rate) in
         [("p720-1500", 720, "1500k"), ("p720-900", 720, "900k"), ("p480-700", 480, "700k")]
     {

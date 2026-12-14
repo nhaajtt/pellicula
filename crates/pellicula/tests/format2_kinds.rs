@@ -51,15 +51,16 @@ fn make(dir: &Path) -> Vec<(String, Vec<u8>)> {
     files
 }
 
+/// The album encoded once for the file; every test gets a copy to cut up.
 fn encode(dir: &Path) -> Vec<(String, Vec<u8>)> {
-    let files = make(dir);
-    let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-    ok(
-        &[&args[..], &["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"]]
-            .concat(),
-        dir,
-    );
-    files
+    let shared = common::shared("kinds", |d| {
+        make(d);
+        let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
+        let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
+        ok(&[&args[..], &shape[..]].concat(), d);
+    });
+    common::copy_dir(&shared, dir);
+    kinds()
 }
 
 fn duration(dir: &Path, video: &str) -> f64 {
@@ -144,12 +145,13 @@ fn judge(label: &str, got: &Got, files: &[(String, Vec<u8>)], asked: &[&str]) ->
     names
 }
 
-#[test]
-fn twelve_kinds_of_files_read_every_way() {
+/// The files read whole, alone and after every kind of damage. `all` asks for every file alone
+/// after each damage; otherwise every fourth file stands for the rest.
+fn every_way(all: bool) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-kinds");
+    let s = Scratch::new(if all { "f2-kinds-all" } else { "f2-kinds" });
     let files = encode(&s.0);
     let total = duration(&s.0, "a.mp4");
     // whole, and every file alone
@@ -159,6 +161,9 @@ fn twelve_kinds_of_files_read_every_way() {
     assert_eq!(full.written.len(), files.len());
     assert!(s.0.join("full/album/emptydir").is_dir(), "the empty directory is not given back");
     for (i, (name, bytes)) in files.iter().enumerate() {
+        if !all && i % 4 != 0 {
+            continue;
+        }
         let got = decode(&s.0, "a.mp4", &format!("one-{i}"), &["--only", &format!("album/{name}")]);
         assert_eq!(got.code, Some(0), "{name}: {}", got.err);
         assert!(got.written == vec![(name.clone(), bytes.clone())], "{name}: --only differs");
@@ -182,6 +187,9 @@ fn twelve_kinds_of_files_read_every_way() {
         damaged_somewhere += usize::from(got.code == Some(1));
         // --only: what it gives is what the full decode gives, and never a damaged file
         for (n, (name, _)) in files.iter().enumerate() {
+            if !all && n % 4 != 0 {
+                continue;
+            }
             let one = decode(
                 &s.0,
                 &video,
@@ -228,16 +236,27 @@ fn twelve_kinds_of_files_read_every_way() {
     }
 }
 
+#[test]
+fn twelve_kinds_of_files_read_every_way() {
+    every_way(false);
+}
+
+/// Every file alone after every damage: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: about three times the cases of the quick one; run before a release"]
+fn twelve_kinds_of_files_read_every_way_each_alone() {
+    every_way(true);
+}
+
 /// Kill `decode` while it writes, at five moments spread over its run: nothing is under its
 /// real name unless it is whole, and the next run finds nothing in its way and leaves nothing
 /// behind. Done on a clean video and on one with a hole (which takes the way through the
 /// table, with a scratch folder).
-#[test]
-fn a_decode_that_is_killed_leaves_nothing_that_is_not_whole() {
+fn killed_at(shares: &[f64], name: &str) {
     if !have_ffmpeg() {
         return;
     }
-    let s = Scratch::new("f2-killed");
+    let s = Scratch::new(name);
     let files = encode(&s.0);
     let total = duration(&s.0, "a.mp4");
     cut_out(&s.0, &format!("{:.2}", total * 0.4), &format!("{:.2}", total * 0.4 + 4.0), "hole.mp4");
@@ -246,7 +265,7 @@ fn a_decode_that_is_killed_leaves_nothing_that_is_not_whole() {
         let reference = decode(&s.0, video, &format!("reference-{video}"), &[]);
         let took = started.elapsed();
         let done = judge(video, &reference, &files, &[]);
-        for (i, share) in [0.1, 0.3, 0.5, 0.7, 0.9].iter().enumerate() {
+        for (i, share) in shares.iter().enumerate() {
             let out = format!("killed-{i}");
             let mut child = Command::new(env!("CARGO_BIN_EXE_pellicula"))
                 .args(["decode", video, &out, "-P", "pw.txt"])
@@ -284,4 +303,16 @@ fn a_decode_that_is_killed_leaves_nothing_that_is_not_whole() {
             let _ = fs::remove_dir_all(s.0.join(&out));
         }
     }
+}
+
+#[test]
+fn a_decode_that_is_killed_leaves_nothing_that_is_not_whole() {
+    killed_at(&[0.3, 0.7], "f2-killed");
+}
+
+/// Five moments spread over the run: slow, run before a release (`--include-ignored`).
+#[test]
+#[ignore = "slow: five kills on two videos; run before a release"]
+fn a_decode_that_is_killed_at_five_moments_leaves_nothing_that_is_not_whole() {
+    killed_at(&[0.1, 0.3, 0.5, 0.7, 0.9], "f2-killed-five");
 }

@@ -96,6 +96,30 @@ jobs:
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: require
 
+  # The cases that take minutes (every file alone after every damage, five moments of a kill,
+  # more damaged videos): the ordinary run above keeps one in several of them.
+  slow-tests:
+    name: Slow tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      - run: pip install --quiet --requirement reference/requirements.txt
+      - run: cargo test --release --locked -p pellicula -- --include-ignored
+        env:
+          PELLICULA_REQUIRE_FFMPEG: "1"
+          PELLICULA_REQUIRE_REFERENCE: "1"
+          PELLICULA_REFERENCE_PYTHON: python
+          PELLICULA_MUTATIONS: "24"
+          PELLICULA_SANDBOX: require
+
   # One command must bring everything to a computer that has nothing yet.
   install:
     name: Install (${{ matrix.os }})
