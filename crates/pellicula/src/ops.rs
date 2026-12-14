@@ -82,6 +82,8 @@ pub struct EncodeJob {
     pub depth: u8,
     /// Format 2: store file modification times.
     pub times: bool,
+    /// Format 2: begin every volume with the cards and the description for people.
+    pub leader: bool,
 }
 
 impl EncodeJob {
@@ -103,6 +105,7 @@ impl EncodeJob {
             format: 1,
             depth: 11,
             times: true,
+            leader: true,
         }
     }
 
@@ -306,6 +309,7 @@ fn draw2(
             if let Some(limit) = job.volume_frames.filter(|&frames| frames > 0) {
                 encoder = encoder.with_volume_frames(limit / u64::from(job.hold));
             }
+            let leader = if job.leader { crate::cards::leader(job.fps)? } else { Vec::new() };
             let mut video: Option<VideoWriter> = None;
             let mut volume = 0u16;
             let mut frames = 0u64;
@@ -319,16 +323,23 @@ fn draw2(
                     video.take().context("nothing to encode")?.finish()?;
                 }
                 for _ in 0..job.hold {
-                    let writer = match &mut video {
-                        Some(writer) => writer,
-                        None => video.insert(VideoWriter::create(
+                    if video.is_none() {
+                        let mut writer = VideoWriter::create(
                             ffmpeg,
                             &volumes.start()?,
                             job.crf,
                             job.fps,
                             Some(keyframe_interval(job.hold)),
-                        )?),
-                    };
+                        )?;
+                        // every volume begins with what a person needs to understand it
+                        for (luma, shown) in &leader {
+                            for _ in 0..*shown {
+                                writer.write(luma)?;
+                            }
+                        }
+                        video = Some(writer);
+                    }
+                    let writer = video.as_mut().context("nothing to encode")?;
                     writer.write(&luma)?;
                 }
                 frames += 1;

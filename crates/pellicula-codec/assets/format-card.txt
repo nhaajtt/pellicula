@@ -1,0 +1,243 @@
+PELLICULA FORMAT 2: THE FORMAT CARD, REVISION 1
+
+You are reading the plain-text description that every Pellicula video
+carries at its start, drawn as pictures. Pellicula stores files inside an
+ordinary video so that the files survive when a video site re-encodes it.
+The files are encrypted. This text says how to get them back with a
+program you write yourself. It needs: a way to turn a video into grey
+pictures (for example ffmpeg), an implementation of the "age" file
+encryption (age-encryption.org, version 1), and, if the files were packed
+with LZ4 (most are), an LZ4 frame decoder. Nothing here is secret. The key
+or passphrase is not in the video.
+
+All numbers below are big-endian. "u8, u16, u32, u64" are unsigned
+integers of 1, 2, 4, 8 bytes. "Byte i" counts from 0. A "frame" is one
+picture of the video that carries data. Sections 1 to 3 are what you need
+to read the pictures; the rest is how the frames fit together.
+
+----------------------------------------------------------------------
+1. THE PICTURE
+----------------------------------------------------------------------
+
+Scale every picture of the video to 1920x1080 (bicubic was used to test
+this text; any smooth scaler works) and keep only the grey level (luma). A dark cell is a 0 bit (level about 24 of 255), a bright
+cell is a 1 bit (about 232). After a video site re-encodes the video the
+levels move: decide with a threshold, not with exact values.
+
+  rows    0 to  23   header band: 8x8-pixel cells, 240 per row, 3 rows
+  rows   24 to 1055  body: square cells, N pixels on a side
+  rows 1056 to 1079  header band again, the same as the first
+
+Cells are read row by row, left to right, top to bottom. A cell's level is
+the mean of its pixels leaving out the outer quarter of the cell on every
+side (a 16-pixel cell: its middle 8x8 pixels). Eight cells make a byte,
+the first cell being the highest bit. Cells after the last data bit
+alternate 0,1,0,1: ignore them.
+
+Body cell sizes N are 4, 8 or 16 ("profile"). The pictures of this text
+use N = 16: 120 cells per row, 64 rows, so 7680 cells = 960 bytes.
+(N = 8 gives 240x129 cells, N = 4 gives 480x258.)
+
+Threshold for the header: the middle between the 10th and the 90th
+percentile of the 512 levels of its first 512 cells. For the body: the
+middle between the mean level of the header's 0 cells and of its 1 cells.
+(The header is drawn twice; average the two readings or use either.)
+
+----------------------------------------------------------------------
+2. THE BODY OF A FRAME
+----------------------------------------------------------------------
+
+Body bytes are numbered 0 up in reading order. With N = 16 there are 960
+body bytes, 3 codewords of 255 bytes and 195 unused bytes at the end
+(ignore them). In general the number of codewords is n = floor(bytes/255):
+60 for N = 4, 15 for N = 8, 3 for N = 16.
+
+Codeword i (0 to n-1) holds 255 bytes: byte t of codeword i is body byte
+t*n + i. Its first 223 bytes are data and its last 32 bytes are
+Reed-Solomon parity (section 5 defines the code; a reader that treats a
+frame whose checksum fails as lost never needs these 32 bytes).
+
+Join the data bytes of codeword 0, then 1, ... n-1 (223 bytes each). The
+last 4 bytes of the result are the CRC-32C of everything before them, as a
+u32. What is before them is the payload of the frame: P = 223*n - 4 bytes,
+13376 for N = 4, 3341 for N = 8, 665 for N = 16. A frame whose checksum is
+wrong is treated as lost. Each frame is shown for `hold` (usually 3)
+consecutive video frames; read any one that passes the check.
+
+CRC-32C (Castagnoli): reflected, polynomial 0x82F63B78 reversed form,
+start value 0xFFFFFFFF, final xor 0xFFFFFFFF. The check value of the ASCII
+text "123456789" is 0xE3069283.
+
+----------------------------------------------------------------------
+3. THE HEADER OF A FRAME
+----------------------------------------------------------------------
+
+The header band holds 512 bits = 64 bytes: 32 bytes of fields, then 32
+bytes of Reed-Solomon parity (ignore the parity). Fields:
+
+  offset size
+   0     2   "PL"
+   2     1   version, 2
+   3     1   profile N: 4, 8 or 16
+   4     8   stream id (the same in every frame of one stream)
+  12     4   sequence: this frame's number among the body frames, from 0
+  16     1   k: data frames of a full group
+  17     1   m: parity frames per group
+  18     1   D: groups per superblock (depth)
+  19     1   flags
+  20     1   hold: video frames per frame (a hint)
+  21     2   volume number, from 0 (a hint)
+  23     5   stream length in bytes if flags bit 0 is set, else 0
+  28     4   CRC-32C of bytes 0 to 27
+
+flags: bit 0 FINAL (the length field is valid); bits 1-2 kind: 0 body,
+1 description (this text), 2 header copy; kind 3 or bit 3 set: stop, the
+video needs a newer reader; bits 4-7 ignore. A frame whose header
+checksum or magic is wrong is not a Pellicula frame: skip it. Pictures
+without a header (the cards at the start) are skipped the same way.
+
+The stream is carried by the kind 0 frames. Lock onto the first one and
+use only kind 0 frames with the same stream id, profile, k, m and D.
+Frames of kind 1 (this text) and the stream id 0 are skipped.
+
+----------------------------------------------------------------------
+4. FROM FRAMES TO THE STREAM
+----------------------------------------------------------------------
+
+The payloads of the kind 0 frames, in the order given below, cut to the
+stream length L (found in any frame with FINAL set: the parity frames at
+the very end have it), are one "age" file. P is the payload size, k, m, D
+come from the header.
+
+  n = max(1, ceil(L / P))       number of data frames
+  Q = D * k                     data frames in a full superblock
+
+The body frames, by sequence number, are cut into superblocks. Superblock
+b (from 0) starts at sequence b * (Q + D*m). Its first data frame is the
+stream's data frame b*Q. Let r = min(Q, n - b*Q), the data frames in it.
+r data frames come first, then the parity frames. The number of groups e:
+
+  if n < Q (the whole stream is shorter than a full superblock):
+      c = ceil(r / k);  e = min(D, r, c if c is odd else c + 1)
+  else:
+      e = min(D, r)
+
+The superblock holds e groups, numbered g = 0 to e-1. Group g has the
+data frames with superblock index g, g+e, g+2e, ... (all below r) in that
+order, ceil((r - g) / e) of them, and m parity frames: parity frame t
+(t = 0 to m-1) is at index r + t*e + ((g - r) mod e), counted from the
+start of the superblock. There are e*m parity frames in the superblock.
+(With D = 1 a group is k consecutive data frames followed by m parity
+frames.) A frame that is lost is rebuilt from the others of its group
+(section 5). If every data frame is whole you do not need the parity
+frames at all: you only need the position of data frame number x:
+
+  x = b*Q + i  (0 <= i < Q)  is at sequence  b*(Q + D*m) + i
+
+Concatenate data frames 0 to n-1 and keep the first L bytes: that is the
+age file. If a data frame is lost beyond repair, no file that lies in it
+can be read, and a reader should say so and give back every file that
+does not.
+
+----------------------------------------------------------------------
+5. REED-SOLOMON
+----------------------------------------------------------------------
+
+Arithmetic is in GF(256) with the polynomial x^8+x^4+x^3+x^2+1 (0x11D);
+a = 2 is a primitive element. Addition is xor.
+
+A codeword c[0..W-1] with r parity bytes (the last r) is valid when, for
+every j = 0 to r-1:   sum over i of  c[i] * a^( j * (W-1-i) )  = 0.
+
+Body codewords (section 2): W = 255, r = 32, data first, parity last.
+Frame groups (section 4): for each byte offset x in 0..P-1, take byte x
+of each frame of the group, data frames first (in the order given above),
+then the m parity frames: that is a codeword with W = data frames + m,
+r = m. A group can lose up to m of its W frames, which you recognise by
+their failed checksums or their absence; with erasure positions known,
+the missing bytes of every codeword are the solution of the r linear
+equations above (a Vandermonde system; Forney's algorithm solves it).
+
+----------------------------------------------------------------------
+6. THE AGE FILE AND WHAT IS IN IT
+----------------------------------------------------------------------
+
+The stream is an age v1 file. It is encrypted either with a passphrase
+(scrypt recipient) or to a public key (X25519, or the hybrid post-quantum
+"mlkem768x25519" recipient of age 1.3 and newer); decrypt it with the
+passphrase or the key the person kept. A passphrase is the text of
+its file without the final line break, as UTF-8. The result, the plain container,
+is below. If decryption fails the key is wrong or the stream is damaged;
+no part of the plain container is trustworthy before it succeeds, and the
+program that wrote it never writes a file whose data it could not check.
+
+Plain container (let S be its total length):
+
+  bytes 0-7    "PLC2" then four zero bytes
+  bytes 8-15   the stream id (section 3); stop if it differs
+  then         records, one after the other, starting at offset 16
+  at toc_off   the table (below)
+  last 16      "PLE2", u64 toc_off, u32 toc_len
+  between the end of the table (toc_off + toc_len) and the last 16 bytes
+  there are only zero bytes. S = padme(toc_off + toc_len + 16), where
+
+  padme(L): if L < 2 then L, else e = bit_length(L) - 1,
+            z = e - bit_length(e), and L is rounded up to a multiple of 2^z.
+
+(bit_length(x) is the number of bits of x: 1 for 1, 2 for 2 and 3, 3 for
+4 to 7. For L = 1000: bit_length(L) = 10, e = 9, bit_length(e) = 4, z = 5:
+round up to a multiple of 32, giving 1024.) Refuse the container if the padding is not zero or S does
+not match.
+
+Every record: 
+
+  tag u8: 1 = directory, 2 = file
+  if tag = 2: flags u8 (bit 0: the data is an LZ4 frame; other bits 0)
+  path: u16 length, then that many bytes of UTF-8, parts joined by "/"
+  extra: u16 n, then n bytes of items (the u16 counts as part of "extra")
+         each item: kind u8, length u16, value. Kinds must increase.
+         kind 1 (length 8): modification time, i64 seconds since 1970;
+         kind 2 (length 0, files only): the file is executable;
+         a wrong length for these two: refuse; kinds 128 and up: refuse (needs
+         a newer reader); other kinds: ignore.
+  if tag = 2: size u64 (bytes of the file), stored u64 (bytes that
+         follow), then `stored` bytes: the file, or its LZ4 frame if
+         flags bit 0 is set. After decompressing the length must be `size`.
+
+The table at toc_off: "PLT2", u32 count, then `count` entries: tag u8,
+flags u8 (0 for directories), path, extra (as above), size u64, stored
+u64, offset u64 (where its record starts). The table must say exactly what
+the records say, in the same order; if it does not, nothing is trusted.
+
+Before writing any file: every part of a path must be non-empty, not "."
+or "..", at most 255 bytes, free of / \ : < > " | ? * and of control
+characters, not end in "." or a space, not be a Windows device name (CON,
+PRN, AUX, NUL, COM1-9, LPT1-9, with or without an extension); the path at
+most 1024 bytes and 64 parts; no two paths equal when compared without
+regard to case. Create files only inside the folder you were told to.
+Never follow a link. Refuse a name that breaks these rules.
+
+----------------------------------------------------------------------
+7. MORE THAN ONE VIDEO, AND THE END
+----------------------------------------------------------------------
+
+A long stream may be cut into several videos (volumes). Each video holds
+a stretch of body frames; the sequence numbers go on from one video to the
+next, whatever the order or the file names; the volume number in the
+header is only a hint. Read all videos of one stream id and put the
+frames in order by sequence number. A video may be a re-encode at another
+frame rate: do not count video frames, read the header of each.
+
+Near the end of the last video there are frames of kind 2 (a copy of the
+first frames of the stream with parity, so that the start can be rebuilt
+if it is lost): a minimal reader may skip them. Their group is made like
+section 4 with D = 1 and the header's k and m.
+
+If you cannot read the end of the stream (no frame with FINAL), you can
+still read the data frames from the start and decrypt the age file as
+far as it goes: every complete file before the break is good.
+
+This text is the same in every video of a revision. It is never encrypted
+and holds nothing about the files. Pellicula: github.com/nhaajtt/pellicula
+
+END

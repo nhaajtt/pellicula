@@ -31,6 +31,22 @@ use crate::vols::{Frames, Multi, Part, Set, label};
 /// How many video frames to look at before giving up on finding a header.
 const DETECT_FRAMES: u64 = 3000;
 
+/// The version of the first frame that reads within a few frames after the cards of a leader.
+fn version_after_cards(ffmpeg: &OsStr, input: &Path, meter: &Meter) -> Option<u8> {
+    let mut video = VideoReader::open_at(ffmpeg, input, crate::vols::cards_end()).ok()?;
+    let mut luma = vec![0u8; FRAME_LEN];
+    for read in 1..=4u64 {
+        if !video.read(&mut luma).ok()? {
+            break;
+        }
+        if let Some(version) = frame_version(&luma) {
+            meter.add(8 + read);
+            return (version == 2).then_some(2);
+        }
+    }
+    None
+}
+
 /// The format a video is in: the version of the first frame whose header
 /// envelope reads, within the first frames. `None` if there is none.
 pub(crate) fn detect(ffmpeg: &OsStr, input: &Path, meter: &Meter) -> Result<Option<u8>> {
@@ -40,10 +56,16 @@ pub(crate) fn detect(ffmpeg: &OsStr, input: &Path, meter: &Meter) -> Result<Opti
         if !video.read(&mut luma)? {
             break;
         }
+        if read == 8 && frame_version(&luma).is_none() {
+            // still pictures so far: the cards of the leader, which end after CARDS_END seconds
+            if let Some(version) = version_after_cards(ffmpeg, input, meter) {
+                return Ok(Some(version));
+            }
+        }
         if let Some(version) = frame_version(&luma) {
             // format 1 counts its own frames from the start; format 2 counts these as read
             if version == 2 {
-                meter.add(read);
+                meter.add(8 + read);
             }
             return Ok(Some(version));
         }

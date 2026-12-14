@@ -123,6 +123,9 @@ enum Command {
         /// Format 2: do not store file modification times.
         #[arg(long, help_heading = help::ADVANCED)]
         no_times: bool,
+        /// Format 2: leave out the text at the start of each video that tells a person what it is.
+        #[arg(long, help_heading = help::ADVANCED)]
+        no_leader: bool,
     },
     /// Recover and decrypt what a video stores, into a new directory.
     #[command(after_help = help::DECODE)]
@@ -369,6 +372,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             format,
             depth,
             no_times,
+            no_leader,
         } => {
             let mut job = EncodeJob::new(input, output, preset);
             job.cell = cell.unwrap_or(job.cell);
@@ -381,6 +385,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             (job.group_data, job.group_parity, job.crf, job.force) =
                 (group_data, group_parity, crf, force);
             (job.format, job.depth, job.times) = (format, depth, !no_times);
+            job.leader = !no_leader;
             let encoded = ops::encode(ffmpeg, &job, seal.encryptor()?, &meter)?;
             for path in &encoded.skipped {
                 writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;

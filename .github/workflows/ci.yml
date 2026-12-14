@@ -81,10 +81,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/age" && tar -xzf age.tgz -C "$RUNNER_TEMP/age" --strip-components=1 && rm age.tgz
           echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
           echo "PELLICULA_TEST_AGE=$RUNNER_TEMP/age" >> "$GITHUB_ENV"
+      # The independent reader written from the document, which the tests of format 2 run on
+      # every video they make: a test that is skipped here would look like one that passed.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install --quiet --requirement reference/requirements.txt
       - run: cargo test $PACKAGES --locked
         env:
           PACKAGES: ${{ matrix.packages }}
           PELLICULA_REQUIRE_FFMPEG: "1"
+          PELLICULA_REQUIRE_REFERENCE: "1"
+          PELLICULA_REFERENCE_PYTHON: python
           # Every end-to-end test runs FFmpeg confined where a sandbox exists.
           PELLICULA_SANDBOX: require
 

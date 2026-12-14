@@ -85,7 +85,11 @@ Both speak English and Vietnamese, following the system language;
 
 With `encode --format 2` (new, not yet the default) `list` and
 `decode back.mp4 one --only album/photo.jpg` read only the part of the video
-that holds the table or that file, which matters for long videos.
+that holds the table or that file, which matters for long videos. A format 2
+video begins with about half a minute that a person can read on screen: what the
+video is, how to get the files back, and a plain-text description of the format
+drawn as pictures, so that it can be read without the program (`--no-leader`
+leaves it out).
 
 With no key options, `encode`, `list` and `decode` ask for a passphrase;
 `-P` (`--passphrase-file`) reads one from a file. There is no unencrypted

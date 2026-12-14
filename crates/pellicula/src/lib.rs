@@ -8,6 +8,7 @@
 //! `main`, because confining FFmpeg starts the same program again.
 
 pub mod calibrate;
+mod cards;
 pub mod doctor;
 mod f2;
 mod fetch;

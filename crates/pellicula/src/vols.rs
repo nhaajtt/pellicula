@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
-use pellicula_codec::{BodySource, FRAME_LEN, Header2, SeekSource, VideoAt, probe_head};
+use pellicula_codec::{
+    BodySource, FRAME_LEN, Glimpse, Head, Header2, SeekSource, VideoAt, glimpse, probe_head,
+};
 
 use crate::ffmpeg::VideoReader;
 use crate::meter::Meter;
+use crate::probe;
 
 /// Video frames to look at in a video before giving up on finding a body frame.
 const HEAD_FRAMES: usize = 20_000;
@@ -111,6 +114,82 @@ impl Iterator for Frames<'_> {
     }
 }
 
+/// Where the description begins in a video that has its whole leader (FORMAT-2.md, chapter 8).
+pub(crate) fn cards_end() -> f64 {
+    f64::from(pellicula_codec::CARDS_SECONDS)
+}
+/// Video frames looked at in one place when searching for the end of the leader.
+const SAMPLE: usize = 4;
+
+/// What the frames of `path` from `start` seconds on begin with.
+fn glimpse_at(ffmpeg: &OsStr, path: &Path, start: f64, meter: &Meter) -> Option<Glimpse> {
+    let video = VideoReader::open_at(ffmpeg, path, start).ok()?;
+    Some(glimpse(Frames::new(video, Some(meter)).take(SAMPLE)))
+}
+
+/// The first body frame of a video, without reading the leader: a few frames at a few places
+/// tell where the pictures of the cards and the description end, and only the last stretch
+/// before the first body frame is read through. A video that was cut, or has no leader, or
+/// whose leader cannot be told from damage is read from its first frame, as before.
+pub(crate) fn find_head(ffmpeg: &OsStr, path: &Path, meter: &Meter) -> Option<Head> {
+    let from_start = || {
+        let video = VideoReader::open(ffmpeg, path).ok()?;
+        probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES))
+    };
+    let Some((duration, fps)) = probe::timing(ffmpeg, path).filter(|&(d, f)| d > 1.0 && f > 1.0)
+    else {
+        return from_start();
+    };
+    // a video that begins with the stream (no leader, or a cut one) is read from its start
+    if glimpse_at(ffmpeg, path, 0.0, meter) != Some(Glimpse::Nothing) {
+        return from_start();
+    }
+    let (mut lo, mut hi, mut at) = (0.0f64, None::<f64>, cards_end().min(duration / 2.0));
+    for _ in 0..40 {
+        if hi.is_some_and(|h| h - lo <= 1.0) {
+            break;
+        }
+        let Some(seen) = glimpse_at(ffmpeg, path, at, meter) else { return from_start() };
+        match seen {
+            Glimpse::Stream => {
+                if at <= lo {
+                    return from_start();
+                }
+                hi = Some(at);
+                at = lo.midpoint(at);
+            }
+            Glimpse::Description { index, remaining } => {
+                // the frame read is of the description, so the body is later than it; the next
+                // place to look is where the description certainly goes on to, a group further
+                #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+                let (after, ahead) = ((index + 1) as f64 / fps, (remaining + 3) as f64 / fps);
+                lo = lo.max(at + after);
+                at = lo + ahead;
+                if let Some(h) = hi.filter(|&h| at >= h) {
+                    at = lo.midpoint(h);
+                }
+            }
+            Glimpse::Nothing => {
+                lo = lo.max(at);
+                at = hi.map_or(lo + 4.0, |h| lo.midpoint(h));
+            }
+        }
+        if hi.is_none() && at >= duration {
+            return from_start();
+        }
+    }
+    if hi.is_none() {
+        return from_start();
+    }
+    // the last second or so before the first body frame, read through
+    let skipped = (lo * fps).round();
+    let video = VideoReader::open_at(ffmpeg, path, lo).ok()?;
+    let found = probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES))?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::as_conversions)]
+    let skipped = skipped as u64;
+    Some(Head { index: found.index + skipped, ..found })
+}
+
 /// What the start of one video says about itself.
 #[derive(Debug, Clone)]
 pub(crate) struct Volume {
@@ -174,9 +253,7 @@ impl Set {
         let mut found: Vec<Volume> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         for path in inputs {
-            let head = VideoReader::open(ffmpeg, path)
-                .ok()
-                .and_then(|video| probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES)));
+            let head = find_head(ffmpeg, path, meter);
             match head {
                 Some(h) => found.push(Volume {
                     path: path.clone(),

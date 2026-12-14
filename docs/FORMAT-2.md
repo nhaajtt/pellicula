@@ -636,12 +636,17 @@ done.
 ## 8. Leader
 
 A volume MAY begin with a leader for people, and SHOULD. `--no-leader` omits it.
-It has two parts, neither encrypted, neither holding anything about the
-files.
+It has three parts, none of them encrypted or holding anything about the
+files: three cards, which are pictures and no frames of the stream, and the
+description, which is frames of kind 1.
 
-**The card.** One still picture shown for 5 seconds (150 frames at 30 fps),
-1920x1080, black text (grey level 16) on light grey (235), bold monospaced, in
-this wording (the program's version number is the only part that changes):
+**The cards.** Three still pictures, 1920x1080, black text (grey level 16) on light
+grey (235), bold monospaced, shown 5, 10 and 10 seconds (150, 300 and 300 frames at
+30 fps; together `CARDS_SECONDS` = 25 s, and a reader may rely on that number
+only as a first guess, see below). The program's version number is the only part
+that may change, and `READER_VERSION` is a constant of the format ("0.7": the
+first release that reads format 2), not the version of the crate that wrote the
+video. The wording of the first card:
 
 ```
 PELLICULA
@@ -656,27 +661,55 @@ Pellicula 0.7 or newer and your key:
 pellicula.nhaajt.com
 github.com/nhaajtt/pellicula
 
-Next: a plain-text copy of the format.
+Next: how to read it.
 ```
 
-Body text 64 px tall (title 130 px). Legibility was measured by running an
-OCR engine over frames of the card after re-encoding (`leader/`): every word
-was read after 720p at 1.5 Mbit/s two-pass twice, after 720p at 0.5 Mbit/s, and
-after 480p at 0.4 Mbit/s; after 360p at 0.25 Mbit/s 87 to 96 % of the words
-were read, and after VP9 at 720p, constant quality 50, 96 to 100 %. The type size was not compared with smaller sizes. 5 seconds is long enough to pause and read twelve lines and short
-enough not to matter; this length is a choice, not a measurement.
+The second and the third card have the title `HOW TO READ IT` in the same
+large letters and tell a person who has no program how to get the text out of
+the pictures that follow, in two parts. Part 1: scale the film to 1920x1080
+and keep the grey; how long the cards last and how many pictures follow
+(`2k`: the data and the parity frames of the description, see below), which
+half carries the text, the border to skip (24 pixels at the top and the
+bottom, which is the header band of chapter 3) and the squares of 16x16 pixels,
+bright 1 and dark 0. Part 2: eight squares make a byte, how the bytes of a
+picture are cut into codewords (rows of 3, the first 223 of each column), the
+4 bytes of check to drop, and that the text ends at the line `END`. What the
+cards leave out (the Reed-Solomon repair, the header band, the order of the
+pictures when some are lost) is in the text itself. They were mended after two
+tests, each by a reader program written by someone who had only the video (re-encoded to 720p at 1.5
+Mbit/s), the cards as pictures and the passphrase. With the first two cards
+the first reader had to guess the scale (1280x720 gives cells of 10.67
+pixels), where the pictures start, that one picture holds three codewords and
+that half of the pictures are repair; one line of the text had the trailer
+fields in the wrong order. After the mends the second reader got all 3 files
+back (9 535 bytes, hashes equal to the originals) and still had to find the
+third card in the film itself, to guess the bright/dark threshold, the
+check (CRC-32C), the repeat of a picture to read and the 8 spare pixel rows
+at the bottom of the body; these are named in the cards now or were found in
+the text. Not exercised by it: repair of a lost picture in its own reader, groups
+with `D` > 1 and the header copy.
 
-**The description.** Right after the card come frames of kind 1, in
+Body text is 64 px tall (title 130 px). Legibility was measured by running an
+OCR engine over frames of the first card after re-encoding (`leader/`): every
+word was read after 720p at 1.5 Mbit/s two-pass twice, after 720p at 0.5
+Mbit/s, and after 480p at 0.4 Mbit/s; after 360p at 0.25 Mbit/s 87 to 96 %
+of the words were read, and after VP9 at 720p, constant quality 50, 96 to 100 %.
+The type size was not compared with smaller sizes. The cards 2 and 3 were looked
+at by eye after 720p at 1.5 Mbit/s and read without trouble. 5 and 10 seconds
+are long enough to pause and read, and short enough not to matter; these
+lengths are a choice, not a measurement.
+
+**The description.** Right after the cards come frames of kind 1, in
 profile 16, stream id all zero, shown `hold` = 3 video frames each, one group
 (`D` = 1) with `m = k = ceil(len / 665)` frames (so half of them may be lost),
 every frame FINAL with `len` as the stream length, `sequence` from 0, data
 frames first and then parity. The stream is the format card: a plain UTF-8 text
-of at most 64 KiB (about 8 KB is planned) that states, for a person with a
-computer and no Pellicula, how to read format 2: the header layout, the
-Reed-Solomon parameters, the frame picture, the grouping, the age file and the
-container grammar of this document in condensed form. It is the same bytes for
-every video of a given revision: no stream id, size, date or name goes into it.
-At 8 KB it is 13 + 13 frames, 2.6 s.
+of at most 64 KiB that states, for a person with a computer and no Pellicula,
+how to read format 2: the header layout, the Reed-Solomon parameters, the frame
+picture, the grouping, the age file and the container grammar of this document
+in condensed form. It is the same bytes for every video of a given revision: no
+stream id, size, date or name goes into it. The text of this revision has 12 KB:
+19 + 19 frames, 3.8 s.
 
 Measured with a 25 782-byte text (39 + 39 frames, 7.8 s): all of it
 was read after 720p at 800 and 900 kbit/s and at 1.0, 1.5 and 2.5 Mbit/s, and
@@ -684,7 +717,7 @@ after 480p at 700 kbit/s; it was not read after 720p at 700 kbit/s or 480p at
 500 kbit/s (with hold 2 not below 1.0 Mbit/s: hold 3 is needed).
 
 **What a reader does with it.** Nothing: frames of kind 1 are skipped, the
-card is no frame at all (no header). A reader never prints or interprets the
+cards are no frames at all (no header). A reader never prints or interprets the
 text; a test compares it to the hash of the revision it knows, so that a
 video cannot show anything to a user through the program. **How old readers
 skip it:** 0.6.x reads headers of version 1 only. Frames of version 2 with
@@ -692,7 +725,43 @@ valid parity (profiles 16, 8 and 4) were handed to the real version 1 modem:
 all were "no frame" and the control frames of version 1 were read
 (`f2/check_v2_skipped.py`).
 
-**Reveals nothing:** the card and the text are the same in every video; they
+**Finding the first body frame without reading the leader.** The leader must
+not cost a reader that jumps (`list`, `--only`) the frames it holds (864 at 30 fps with the text of this
+revision: 750 of the cards and 114 of the description). A reader finds the start of the body
+this way, and each step may be wrong without any harm, because a frame that
+was passed over wrongly is found by the search of chapter 6 or rebuilt from its
+group:
+
+1. Look at 4 video frames at the start. If a header of kind 0 or 2 can be read
+   in them, the body starts there (no leader, or a cut one): read on from the start.
+2. Otherwise look at 4 frames at `CARDS_SECONDS` (25 s). A frame of kind 1 gives
+   `k`, `m`, its sequence and `hold`: at least `(k + m - sequence - 1) * hold`
+   video frames of the description are still to come, so the next place to
+   look is that far on. A frame of kind 0 or 2 is an upper bound for the start
+   of the body, and the next place to look lies halfway between the last place
+   known to hold none and it. Frames without a readable header (the cards, or
+   damage) move the lower bound up. At most 40 such steps; with no upper bound
+   within the video the reader goes back to reading from the first frame.
+3. When the bounds are one second apart, read through from the lower bound to
+   the first frame of kind 0: its video frame number (the lower bound's number plus those
+   read) and its sequence are the first anchor of the search of chapter 6.
+
+A reader that does not do this reads the whole leader (hundreds of frames of
+pictures) every time it starts, and is correct all the same. A video whose
+cards were cut short, or cut off with the description, is found the same way.
+
+**What the leader costs.** Measured with the program (safe setting, depth 3,
+groups 10 + 6; `ld/run.sh`, other jobs ran on the same PC, so the seconds are
+indications): a 458 KB album of three files made a video of 3 801 623 bytes
+without the leader and 4 944 926 bytes with it (+1.14 MB), encoding took 3.4 s
+against 5.1 s; `list` read 426 video frames against 354, `decode --only` of a
+small file 311 against 257, a full `decode` 1 635 against 738 (the leader is
+read whole there). A 20 MB file made 114.9 MB without the leader and 115.7 MB
+with a 15-second version of the cards (+0.8 MB); `list` read 473 frames against
+401. The cost in bytes is about a megabyte whatever the size: the stills cost
+little, the 38 pictures of the description are noise.
+
+**Reveals nothing:** the cards and the text are the same in every video; they
 say that the video is Pellicula's, which the noise pattern says as well. A
 volume repeats the leader so that any volume can be understood alone.
 

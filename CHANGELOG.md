@@ -14,6 +14,17 @@
   encodes (even of the same files) are refused with a sentence that names which
   files belong to which set.
 
+- Format 2: every video (and every volume) now begins with three still pictures
+  that tell a person what the video is, how to get the files back and how to read
+  the next pictures, followed by a plain-text description of the format drawn as
+  pictures (`encode --no-leader` leaves them out). Together they last 25 seconds
+  and a few seconds more. Measured with the safe setting on a 460 KB album (3 files):
+  the video grew from 3.80 MB to 4.94 MB and encoding took 1.7 s longer; the leader adds about 1 MB
+  whatever the size (a 20 MB file: 114.9 MB to 115.7 MB with a shorter first version of the cards).
+  `list` and `decode --only` jump over the leader and read 72 and 54 video frames
+  more than without it (426 against 354, 311 against 257); a full decode reads 897 more.
+  A cut that removes the leader, part of it, or ends inside it loses nothing else.
+
 - Format 2: a program that is killed while it writes leaves nothing under a real
   name that is not whole, and the next run for the same output removes the
   scratch folder the killed one left (only one that names a process that is gone).

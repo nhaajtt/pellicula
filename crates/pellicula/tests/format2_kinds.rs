@@ -54,7 +54,11 @@ fn make(dir: &Path) -> Vec<(String, Vec<u8>)> {
 fn encode(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let files = make(dir);
     let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-    ok(&[&args[..], &["--depth", "3", "--group-data", "10", "--group-parity", "6"]].concat(), dir);
+    ok(
+        &[&args[..], &["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"]]
+            .concat(),
+        dir,
+    );
     files
 }
 

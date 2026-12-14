@@ -47,6 +47,13 @@ parts = b"".join(chunk_open(key, i, bct[start + i * (CHUNK + TAG): start + (i + 
 assert parts == big
 V["age_two_chunks"] = {"passphrase": pw, "stream_base64": base64.b64encode(bct).decode(), "stream_length": len(bct), "header_length": hl, "payload_start": start, "plain_length": n, "chunks": chunks, "toc_offset": boff, "toc_length": blen,
   "last_chunk_index": chunks - 1, "last_chunk_ciphertext_range": [start + (chunks - 1) * (CHUNK + TAG), len(bct)], "sha256_plaintext": hashlib.sha256(big).hexdigest()}
+# 7. the description of the leader: the text of crates/pellicula-codec/assets/format-card.txt
+card = open("../../crates/pellicula-codec/assets/format-card.txt", "rb").read()
+lf = leader_frames(card)
+V["leader"] = {"text_length": len(card), "text_crc32c": "%08x" % crc32c(card), "frames": len(lf),
+               "header_first": lf[0][0].hex(), "header_parity_first": lf[len(lf) // 2][0].hex(),
+               "payload_first": lf[0][1].hex(), "payload_parity_first": lf[len(lf) // 2][1].hex(),
+               "payload_parity_last": lf[-1][1].hex()}
 json.dump(V, open("vectors.json", "w"), indent=1)
 print({k: (len(json.dumps(v))) for k, v in V.items()})
 print(V["header"]["encoded64"]); print(V["reed_solomon"]); print(V["frame_table"]["order"]); print(V["group_parity"]);

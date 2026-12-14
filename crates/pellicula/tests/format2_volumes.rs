@@ -44,7 +44,7 @@ fn write_album(dir: &Path, album: &str) -> Vec<(String, Vec<u8>)> {
 fn encode(dir: &Path, album: &str, name: &str) -> Vec<String> {
     let args = ["encode", album, name, "-P", "pw.txt", "--format", "2", "-s", "safe"];
     let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6"];
-    ok(&[&args[..], &shape[..], &["--volume-frames", "120"]].concat(), dir);
+    ok(&[&args[..], &shape[..], &["--volume-frames", "120", "--no-leader"]].concat(), dir);
     let stem = name.trim_end_matches(".mp4");
     let mut found: Vec<String> = fs::read_dir(dir)
         .unwrap()

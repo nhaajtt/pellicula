@@ -176,6 +176,17 @@ def group_parity(frames, m):
     cols = [rs_parity(bytes(f[j] for f in frames), m) for j in range(L)]
     return [bytes(cols[j][t] for j in range(L)) for t in range(m)]
 
+def leader_frames(text: bytes):
+    """The frames of the description in the leader (FORMAT-2.md, 8): (header64, payload) for k data frames
+    and then k parity frames; kind 1, profile 16, stream id zero, hold 3, one group, every frame FINAL."""
+    p = P[16]
+    k = -(-len(text) // p)
+    data = [text[i * p:(i + 1) * p].ljust(p, b"\0") for i in range(k)]
+    out = []
+    for i, payload in enumerate(data + group_parity(data, k)):
+        out.append((header(16, bytes(8), i, k, k, 1, 0x03, 3, 0, len(text)), payload))
+    return out
+
 # ---------- age v1, just enough to read a chunk without reading the others ----------
 import base64, hashlib
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305

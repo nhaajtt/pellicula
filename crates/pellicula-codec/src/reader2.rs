@@ -501,6 +501,42 @@ pub fn probe_head(frames: impl Iterator<Item = io::Result<Vec<u8>>>) -> Option<H
     None
 }
 
+/// What a short stretch of video frames says about where it lies in a volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glimpse {
+    /// No frame with a readable header: still pictures of the cards, or damage.
+    Nothing,
+    /// A frame of the stream or of its header copy: the leader is over.
+    Stream,
+    /// A frame of the description in the leader. At least `remaining` video frames after the
+    /// frame at `index` (counted in the stretch) still belong to the description.
+    Description {
+        /// Video frames of the stretch before the frame that was read.
+        index: u64,
+        /// Video frames of the description that certainly follow it.
+        remaining: u64,
+    },
+}
+
+/// Look at a short stretch of frames and say what its first readable header is. This lets a
+/// reader jump over the leader (FORMAT-2.md, chapter 8) without reading it.
+#[must_use]
+pub fn glimpse(frames: impl Iterator<Item = io::Result<Vec<u8>>>) -> Glimpse {
+    for (index, luma) in (0u64..).zip(frames) {
+        let Ok(luma) = luma else { return Glimpse::Nothing };
+        let Some((h, _)) = modem::read_header2(&luma) else { continue };
+        if h.kind != Kind::Leader {
+            return Glimpse::Stream;
+        }
+        // the frame is shown `hold` times; the one after the last of this group is at least
+        // (frames of the description after this one) * hold - hold + 1 frames away
+        let after =
+            u64::from(h.k).saturating_add(u64::from(h.m)).saturating_sub(u64::from(h.sequence) + 1);
+        return Glimpse::Description { index, remaining: after.saturating_mul(u64::from(h.hold)) };
+    }
+    Glimpse::Nothing
+}
+
 /// What the last frames of a video say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tail {

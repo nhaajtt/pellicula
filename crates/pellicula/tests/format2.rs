@@ -87,8 +87,10 @@ fn same_tree(a: &Path, b: &Path) {
     }
 }
 
-const SETTINGS: [&str; 8] =
-    ["--format", "2", "-s", "safe", "--group-data", "20", "--group-parity", "6"];
+// These tests are about the body of the video, and their cuts and counts are in seconds and
+// frames from its start: they are written without the leader (the leader has its own tests).
+const SETTINGS: [&str; 9] =
+    ["--format", "2", "-s", "safe", "--group-data", "20", "--group-parity", "6", "--no-leader"];
 
 fn encode(dir: &Path, extra: &[&str]) {
     let mut args = vec!["encode", "album", "a.mp4", "-P", "pw.txt"];
@@ -207,7 +209,7 @@ fn make_set(dir: &Path) -> Vec<String> {
 fn encode_set(dir: &Path) -> Vec<String> {
     let names = make_set(dir);
     let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-    let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6"];
+    let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
     ok(&[&args[..], &shape[..]].concat(), dir);
     names
 }
