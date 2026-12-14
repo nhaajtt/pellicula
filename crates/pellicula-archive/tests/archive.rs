@@ -213,11 +213,11 @@ fn damaged_and_oversized_archives_are_refused() {
     let mut huge = b"PLAR\x01".to_vec();
     huge.extend([2, 0, 1, b'a']);
     huge.extend(u64::MAX.to_be_bytes());
-    assert!(matches!(attack("huge", &huge), ArchiveError::TooLarge));
+    assert!(matches!(attack("huge", &huge), ArchiveError::TooLarge { .. }));
     // Many files that are each allowed but together are not.
     let many: Vec<_> =
         (0..12).map(|i| entry(2, &format!("f{i}"), Some(&vec![0; 100_000]))).collect();
-    assert!(matches!(attack("sum", &archive(&many)), ArchiveError::TooLarge));
+    assert!(matches!(attack("sum", &archive(&many)), ArchiveError::TooLarge { .. }));
 }
 
 #[test]
@@ -239,8 +239,25 @@ fn component_rules() {
         assert_eq!(check_component(ok), Ok(()), "{ok:?}");
     }
     for bad in [
-        "", ".", "..", "a/b", "a\\b", "a:b", "x\0y", "CON", "prn.txt", "Aux", "COM1", "lpt1.x",
-        "a.", "a ", "<", "\u{7f}",
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "x\0y",
+        "CON",
+        "prn.txt",
+        "Aux",
+        "COM1",
+        "lpt1.x",
+        "a.",
+        "a ",
+        "<",
+        "\u{7f}",
+        "COM\u{b9}",
+        "com\u{b2}.txt",
+        "LPT\u{b3}",
     ] {
         assert!(check_component(bad).is_err(), "{bad:?}");
     }
@@ -329,5 +346,32 @@ fn errors_describe_themselves_and_keep_their_cause() {
     assert!(odd.to_string().contains("the reason"));
     assert!(odd.source().is_none());
     assert!(ArchiveError::Duplicate("twice.txt".into()).to_string().contains("twice.txt"));
-    assert!(ArchiveError::TooLarge.to_string().len() > 10);
+    assert!(ArchiveError::TooLarge { declared: 2, limit: 1 }.to_string().len() > 10);
+}
+
+#[test]
+fn too_many_entries_are_refused_before_they_cost_memory() {
+    let mut bytes = b"PLAR\x01".to_vec();
+    for i in 0..=pellicula_archive::MAX_ENTRIES {
+        bytes.extend(entry(2, &format!("f{i}"), Some(b"")));
+    }
+    bytes.push(0);
+    let error = list(&bytes[..], |_, _| {}).unwrap_err();
+    assert!(matches!(error, ArchiveError::TooManyEntries), "{error}");
+}
+
+#[test]
+fn a_path_nobody_could_open_later_is_refused_before_it_is_created() {
+    let scratch = Scratch::new("long");
+    let dest = scratch.0.join("out");
+    let deep = (0..16).map(|_| "d".repeat(250)).collect::<Vec<_>>();
+    let mut entries = Vec::new();
+    for depth in 1..=deep.len() {
+        entries.push(entry(1, &deep[..depth].join("/"), None));
+    }
+    let bytes = archive(&entries);
+    // Names are legal one by one and the archive lists cleanly; only the
+    // place it is extracted to decides.
+    let error = unpack(&bytes[..], &dest, 1 << 20).unwrap_err();
+    assert!(matches!(error, ArchiveError::UnsafeName { .. } | ArchiveError::Io { .. }), "{error}");
 }

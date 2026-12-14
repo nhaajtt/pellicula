@@ -365,7 +365,7 @@ fn a_confined_program_reaches_only_the_file_it_was_granted() {
 }
 
 /// Where no sandbox exists, asking for one is an error, not a silent pass.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
 fn requiring_a_sandbox_fails_where_there_is_none() {
     if !have_ffmpeg() {

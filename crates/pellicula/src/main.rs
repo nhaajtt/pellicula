@@ -61,6 +61,9 @@ enum Command {
     Keygen {
         /// Key file to create. Keep it safe: it decrypts your videos.
         output: PathBuf,
+        /// Lock the key file with a passphrase, asked for on the terminal.
+        #[arg(short, long)]
+        passphrase: bool,
     },
     /// Encrypt a file or directory and turn it into a video.
     #[command(after_help = help::ENCODE)]
@@ -115,7 +118,8 @@ enum Command {
         output: PathBuf,
         #[command(flatten)]
         open: OpenArgs,
-        /// Refuse to extract more than this many megabytes.
+        /// Refuse to extract more than this many megabytes. Without it the limit is
+        /// the free space in the folder of the output.
         #[arg(short = 'M', long, value_name = "MB")]
         max_size: Option<u64>,
     },
@@ -282,8 +286,16 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
     let meter = Meter::new();
     let mut out = io::stdout().lock();
     match command {
-        Command::Keygen { output } => {
-            let public = keys::generate(&output)?;
+        Command::Keygen { output, passphrase } => {
+            let passphrase = if passphrase {
+                Some(secrets::new_passphrase(
+                    "Passphrase for the key file: ",
+                    "Passphrase again: ",
+                )?)
+            } else {
+                None
+            };
+            let public = keys::generate(&output, passphrase)?;
             writeln!(out, "public key: {public}")?;
         }
         Command::Encode {
@@ -331,15 +343,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             ops::fetch(&yt_dlp, &url, &output, height)?;
         }
         Command::Decode { inputs, output, open, max_size } => {
-            let identities = open.identities()?;
-            let limit = max_size.map_or(u64::MAX, |mb| mb.saturating_mul(1 << 20));
-            let found = ops::decode(ffmpeg, &inputs, &output, &identities, limit, &meter)?;
-            report_damage(&found.stats)?;
-            writeln!(
-                out,
-                "{} files, {} bytes recovered from {} video frames",
-                found.files, found.bytes, found.stats.video_frames
-            )?;
+            decode(&mut out, ffmpeg, &inputs, &output, &open, max_size, &meter)?;
         }
         Command::Calibrate { step: Calibrate::Make { output, seconds, fps, crf } } => {
             ensure!(!output.exists(), "{} already exists", output.display());
@@ -377,6 +381,35 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             return wizard::run_on_terminal(ffmpeg, &yt_dlp);
         }
     }
+    Ok(())
+}
+
+/// Extract the stored files, within the limit given or the free space.
+fn decode(
+    out: &mut impl Write,
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    output: &Path,
+    open: &OpenArgs,
+    max_size: Option<u64>,
+    meter: &Meter,
+) -> Result<()> {
+    let identities = open.identities()?;
+    let limit = match max_size {
+        Some(mb) => mb.saturating_mul(1 << 20),
+        None => ops::default_limit(output).unwrap_or(u64::MAX),
+    };
+    if limit != u64::MAX {
+        let how = if max_size.is_some() { "as asked" } else { "the free space" };
+        writeln!(io::stderr(), "note: writing at most {} MB ({how})", limit >> 20)?;
+    }
+    let found = ops::decode(ffmpeg, inputs, output, &identities, limit, meter)?;
+    report_damage(&found.stats)?;
+    writeln!(
+        out,
+        "{} files, {} bytes recovered from {} video frames",
+        found.files, found.bytes, found.stats.video_frames
+    )?;
     Ok(())
 }
 

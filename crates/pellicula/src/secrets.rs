@@ -72,13 +72,16 @@ impl SealArgs {
 impl OpenArgs {
     pub(crate) fn identities(&self) -> Result<Vec<Box<dyn Identity>>> {
         if !self.identity.is_empty() {
-            return keys::read_identities(&self.identity);
+            let ask = &mut |path: &std::path::Path| {
+                prompt(&format!("Passphrase for {}: ", path.display()))
+            };
+            return keys::read_identities_asking(&self.identity, ask);
         }
-        let passphrase = match &self.passphrase_file {
-            Some(file) => keys::read_passphrase(file)?,
-            None => prompt("Passphrase: ")?,
+        let passphrases = match &self.passphrase_file {
+            Some(file) => keys::read_passphrase_readings(file)?,
+            None => vec![prompt("Passphrase: ")?],
         };
-        Ok(keys::passphrase_identities(passphrase))
+        Ok(keys::passphrases_identities(passphrases))
     }
 }
 

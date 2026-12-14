@@ -300,12 +300,47 @@ impl Volumes {
         Ok(partial)
     }
 
+    /// Put every volume in place, or none: files that were there are set
+    /// aside first, and if any step fails the new ones are removed and the
+    /// old ones put back.
     fn commit(&self) -> Result<()> {
-        for (partial, place) in &self.made {
-            fs::rename(partial, place)
-                .with_context(|| format!("cannot write {}", place.display()))?;
+        let mut aside: Vec<(&Path, PathBuf)> = Vec::new();
+        let mut placed: Vec<&Path> = Vec::new();
+        let result = (|| -> Result<()> {
+            for (_, place) in &self.made {
+                if place.exists() {
+                    let old = {
+                        let mut name =
+                            place.file_name().context("output has no name")?.to_os_string();
+                        name.push(".replaced");
+                        place.with_file_name(name)
+                    };
+                    remove(&old);
+                    fs::rename(place, &old)
+                        .with_context(|| format!("cannot replace {}", place.display()))?;
+                    aside.push((place, old));
+                }
+            }
+            for (partial, place) in &self.made {
+                fs::rename(partial, place)
+                    .with_context(|| format!("cannot write {}", place.display()))?;
+                placed.push(place);
+            }
+            Ok(())
+        })();
+        if result.is_ok() {
+            for (_, old) in &aside {
+                remove(old);
+            }
+        } else {
+            for place in placed {
+                remove(place);
+            }
+            for (place, old) in &aside {
+                let _ = fs::rename(old, place);
+            }
         }
-        Ok(())
+        result
     }
 
     fn discard(&self) {
@@ -402,6 +437,17 @@ pub fn decode(
     recovered.context("nothing was recovered")
 }
 
+/// How much `decode` may write by default into the folder that will hold
+/// `output`: the free space there, less a margin, so that a video that
+/// declares more than the disk holds is refused instead of filling the disk.
+/// `None` when the free space cannot be read.
+#[must_use]
+pub fn default_limit(output: &Path) -> Option<u64> {
+    const MARGIN: u64 = 64 << 20;
+    let folder = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs4::available_space(folder).ok().map(|free| free.saturating_sub(MARGIN))
+}
+
 /// Call `visit` with the path and size (`None` for a directory) of every
 /// entry `inputs` store, without extracting anything.
 ///
@@ -478,8 +524,11 @@ pub fn fetch(yt_dlp: &OsStr, url: &str, output: &Path, height: u16) -> Result<()
 fn explain(error: ArchiveError) -> anyhow::Error {
     let stream_fault = matches!(&error, ArchiveError::Malformed(_))
         || matches!(&error, ArchiveError::Io { what, .. } if what == "cannot read the archive");
+    let too_large = matches!(&error, ArchiveError::TooLarge { .. });
     let error = anyhow::Error::new(error);
-    if is_cancelled(&error) {
+    if too_large {
+        error.context("the partial output was removed; raise the limit with --max-size")
+    } else if is_cancelled(&error) {
         anyhow::Error::new(Cancelled)
     } else if stream_fault {
         error.context("the data is damaged or was modified")
@@ -501,6 +550,42 @@ fn unwrap_io(error: age::DecryptError, what: &'static str) -> anyhow::Error {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volumes_are_all_in_place_or_none_is() {
+        let dir = std::env::temp_dir().join(format!("pellicula-vols-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir(&dir).unwrap();
+        let at = |name: &str| dir.join(name);
+        let volumes = |second_exists: bool| {
+            fs::write(at("v.001.mp4.partial"), "new1").unwrap();
+            if second_exists {
+                fs::write(at("v.002.mp4.partial"), "new2").unwrap();
+            }
+            Volumes {
+                output: at("v.mp4"),
+                limit: Some(1),
+                force: true,
+                made: vec![
+                    (at("v.001.mp4.partial"), at("v.001.mp4")),
+                    (at("v.002.mp4.partial"), at("v.002.mp4")),
+                ],
+            }
+        };
+        // The second volume cannot be moved into place: nothing changes,
+        // and the volume that was already there comes back.
+        fs::write(at("v.001.mp4"), "old1").unwrap();
+        assert!(volumes(false).commit().is_err());
+        assert_eq!(fs::read_to_string(at("v.001.mp4")).unwrap(), "old1");
+        assert!(!at("v.002.mp4").exists());
+        assert!(!at("v.001.mp4.replaced").exists());
+        // Without trouble both arrive and the old copy is gone.
+        volumes(true).commit().unwrap();
+        assert_eq!(fs::read_to_string(at("v.001.mp4")).unwrap(), "new1");
+        assert_eq!(fs::read_to_string(at("v.002.mp4")).unwrap(), "new2");
+        assert!(!at("v.001.mp4.replaced").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn volumes_are_numbered_before_the_extension() {

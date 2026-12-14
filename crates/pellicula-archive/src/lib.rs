@@ -32,6 +32,11 @@ pub const MAX_PATH: usize = 1024;
 pub const MAX_COMPONENT: usize = 255;
 /// Deepest nesting of directories.
 pub const MAX_DEPTH: usize = 64;
+/// Most entries (files and directories) an archive may hold when it is read.
+/// Every name is remembered to catch duplicates, so this bounds memory.
+pub const MAX_ENTRIES: u64 = 500_000;
+/// Most bytes of names, added up, an archive may hold when it is read.
+pub const MAX_NAME_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Why packing or unpacking stopped.
 #[derive(Debug)]
@@ -56,7 +61,16 @@ pub enum ArchiveError {
     /// Two entries would end up at the same place.
     Duplicate(String),
     /// The contents exceed the size limit given to [`unpack`].
-    TooLarge,
+    TooLarge {
+        /// Bytes of file contents the archive declares, up to the entry that
+        /// went over the limit.
+        declared: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// The archive holds more entries, or longer names, than [`MAX_ENTRIES`]
+    /// and [`MAX_NAME_BYTES`] allow.
+    TooManyEntries,
     /// The place to extract into already exists.
     DestinationExists(PathBuf),
     /// A file changed size while it was being read.
@@ -70,7 +84,13 @@ impl fmt::Display for ArchiveError {
             Self::UnsafeName { name, why } => write!(f, "unsafe name {name:?}: {why}"),
             Self::Malformed(why) => write!(f, "not a valid archive: {why}"),
             Self::Duplicate(name) => write!(f, "{name:?} appears more than once"),
-            Self::TooLarge => f.write_str("the contents exceed the size limit"),
+            Self::TooLarge { declared, limit } => {
+                write!(
+                    f,
+                    "the contents declare {declared} bytes, over the size limit of {limit} bytes"
+                )
+            }
+            Self::TooManyEntries => f.write_str("the archive holds too many entries"),
             Self::DestinationExists(path) => write!(f, "{} already exists", path.display()),
             Self::Changed(path) => write!(f, "{} changed while being read", path.display()),
         }
@@ -141,13 +161,37 @@ pub fn check_component(name: &str) -> Result<(), &'static str> {
     }
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
     let numbered = |prefix: &str| {
-        stem.strip_prefix(prefix).is_some_and(|rest| matches!(rest.as_bytes(), [b'1'..=b'9']))
+        // Windows also reserves COM and LPT with a superscript digit.
+        stem.strip_prefix(prefix).is_some_and(|rest| {
+            let mut chars = rest.chars();
+            matches!(chars.next(), Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+                && chars.next().is_none()
+        })
     };
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || numbered("COM")
         || numbered("LPT")
     {
         return Err("reserved device name");
+    }
+    Ok(())
+}
+
+/// Longest full path, destination included, that is extracted. Windows
+/// programs such as Explorer fail beyond 259 characters whatever the file
+/// system allows, so a file nobody can open is refused up front.
+#[cfg(windows)]
+const MAX_EXTRACTED_PATH: usize = 259;
+#[cfg(not(windows))]
+const MAX_EXTRACTED_PATH: usize = 4000;
+
+fn check_extracted_length(dest: &Path, stored: &str) -> Result<(), ArchiveError> {
+    let full = dest.as_os_str().len().saturating_add(1).saturating_add(stored.len());
+    if full > MAX_EXTRACTED_PATH {
+        return Err(ArchiveError::UnsafeName {
+            name: stored.to_owned(),
+            why: "the full path would be too long here; extract nearer the top of a drive",
+        });
     }
     Ok(())
 }
@@ -314,6 +358,7 @@ fn walk<R: Read>(
     let mut seen: HashSet<String> = HashSet::new();
     let mut dirs: HashSet<String> = HashSet::new();
     let mut buf = vec![0u8; 64 * 1024];
+    let (mut entries, mut name_bytes) = (0u64, 0u64);
     loop {
         let [tag] = read_array(&mut input)?;
         if tag == TAG_END {
@@ -335,6 +380,14 @@ fn walk<R: Read>(
         let stored =
             String::from_utf8(raw).map_err(|_| ArchiveError::Malformed("path is not UTF-8"))?;
         check_path(&stored)?;
+        entries += 1;
+        name_bytes += u64::try_from(stored.len()).unwrap_or(u64::MAX);
+        if entries > MAX_ENTRIES || name_bytes > MAX_NAME_BYTES {
+            return Err(ArchiveError::TooManyEntries);
+        }
+        if let Some(dest) = dest {
+            check_extracted_length(dest, &stored)?;
+        }
 
         let folded = stored.to_lowercase();
         if !seen.insert(folded.clone()) {
@@ -360,38 +413,51 @@ fn walk<R: Read>(
             continue;
         }
         let size = u64::from_be_bytes(read_array(&mut input)?);
-        summary.bytes = summary
-            .bytes
-            .checked_add(size)
-            .filter(|&total| total <= max_bytes)
-            .ok_or(ArchiveError::TooLarge)?;
+        summary.bytes = summary.bytes.checked_add(size).filter(|&total| total <= max_bytes).ok_or(
+            ArchiveError::TooLarge {
+                declared: summary.bytes.saturating_add(size),
+                limit: max_bytes,
+            },
+        )?;
         visit(&stored, Some(size));
-        let mut file = match &target {
-            Some(target) => Some((
-                BufWriter::new(
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(target)
-                        .map_err(io_at("cannot create", target))?,
-                ),
-                target,
-            )),
-            None => None,
-        };
-        let mut left = size;
-        while left > 0 {
-            let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
-            let chunk = buf.get_mut(..want).unwrap_or_default();
-            input.read_exact(chunk).map_err(io_stream("cannot read the archive"))?;
-            if let Some((file, target)) = &mut file {
-                file.write_all(chunk).map_err(io_at("cannot write", target))?;
-            }
-            left -= u64::try_from(want).unwrap_or(left);
-        }
-        if let Some((file, target)) = &mut file {
-            file.flush().map_err(io_at("cannot write", target))?;
-        }
+        copy_contents(&mut input, target.as_deref(), size, &mut buf)?;
         summary.files += 1;
     }
+}
+
+/// Move `size` bytes of file contents from `input` to a new file at `target`,
+/// or past them when only listing.
+fn copy_contents<R: Read>(
+    input: &mut BufReader<R>,
+    target: Option<&Path>,
+    size: u64,
+    buf: &mut [u8],
+) -> Result<(), ArchiveError> {
+    let mut file = match target {
+        Some(target) => Some((
+            BufWriter::new(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                    .map_err(io_at("cannot create", target))?,
+            ),
+            target,
+        )),
+        None => None,
+    };
+    let mut left = size;
+    while left > 0 {
+        let want = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+        let chunk = buf.get_mut(..want).unwrap_or_default();
+        input.read_exact(chunk).map_err(io_stream("cannot read the archive"))?;
+        if let Some((file, target)) = &mut file {
+            file.write_all(chunk).map_err(io_at("cannot write", target))?;
+        }
+        left -= u64::try_from(want).unwrap_or(left);
+    }
+    if let Some((file, target)) = &mut file {
+        file.flush().map_err(io_at("cannot write", target))?;
+    }
+    Ok(())
 }
