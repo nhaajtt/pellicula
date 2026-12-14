@@ -23,7 +23,7 @@ pub(crate) fn frame_count(ffmpeg: &OsStr, input: &Path) -> Option<u64> {
     let program = ffprobe_for(ffmpeg);
     let mut cmd = sandbox::command(&program, &Grant::Read(input)).ok()?;
     let mut url = OsString::from("file:");
-    url.push(input);
+    url.push(std::path::absolute(input).unwrap_or_else(|_| input.to_owned()));
     cmd.args(["-v", "error", "-protocol_whitelist", "file"])
         .args(["-format_whitelist", "mov,matroska", "-select_streams", "v:0"])
         .args(["-show_entries", "stream=nb_frames,avg_frame_rate:format=duration"])

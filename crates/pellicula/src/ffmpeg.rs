@@ -24,8 +24,10 @@ const CODECS: &str = "h264,hevc,vp8,vp9,av1";
 
 /// `file:` makes FFmpeg treat the rest as a plain path, whatever it looks like.
 fn file_url(path: &Path) -> OsString {
+    // Whole paths: a confined FFmpeg does not start in this folder.
+    let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     let mut url = OsString::from("file:");
-    url.push(path);
+    url.push(whole);
     url
 }
 

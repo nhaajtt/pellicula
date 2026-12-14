@@ -9,6 +9,9 @@
 //!   Linux 6.7) open no TCP connections.
 //! - macOS: `sandbox-exec`, denying network use, all writes but the one
 //!   output file, and reading file contents under `/Users` except the input.
+//! - Windows: an AppContainer (`pellicula-winbox`). The program gets the
+//!   file it is given and its own folder, no network, and cannot start
+//!   another program.
 //! - Elsewhere there is no confinement.
 
 use std::ffi::{OsStr, OsString};
@@ -17,10 +20,10 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 use anyhow::bail;
 use clap::ValueEnum;
 
@@ -47,7 +50,7 @@ fn mode() -> Mode {
 }
 
 /// The one file a confined program may use besides its pipes.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos", windows)), allow(dead_code))]
 pub(crate) enum Grant<'a> {
     /// An existing file to read.
     Read(&'a Path),
@@ -137,7 +140,7 @@ pub fn helper() -> Option<std::process::ExitCode> {
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn confined(program: &OsStr, grant: &Grant<'_>, require: bool) -> Result<Command> {
     // The rules are applied by this same program, started again, just
     // before it turns into `program`.
@@ -186,7 +189,7 @@ fn confined(program: &OsStr, grant: &Grant<'_>, require: bool) -> Result<Command
     Ok(cmd)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn confined(program: &OsStr, _grant: &Grant<'_>, require: bool) -> Result<Command> {
     if require {
         bail!("this system offers no way to confine FFmpeg; run without --sandbox require");
@@ -283,7 +286,76 @@ fn locate(program: &OsStr) -> PathBuf {
         .unwrap_or(direct)
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Run `command` in an AppContainer and return its exit code.
+#[cfg(windows)]
+fn enter_here(
+    require: bool,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    command: &[OsString],
+) -> Result<std::process::ExitCode> {
+    use std::os::windows::io::AsHandle;
+
+    let (program, args) = command.split_first().context("no program to run")?;
+    let program = locate(program)?;
+    let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    let run = pellicula_winbox::run(&pellicula_winbox::Spec {
+        program: &program,
+        args,
+        read,
+        write,
+        stdin: stdin.as_handle(),
+        stdout: stdout.as_handle(),
+        stderr: stderr.as_handle(),
+    });
+    match run {
+        Ok(code) => Ok(u8::try_from(code).map_or(std::process::ExitCode::FAILURE, Into::into)),
+        Err(error) if !require => {
+            // The same best effort as Landlock on a kernel without it.
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "note: FFmpeg runs unconfined: {error}");
+            let status = Command::new(&program).args(args).status()?;
+            Ok(status
+                .code()
+                .and_then(|c| u8::try_from(c).ok())
+                .map_or(std::process::ExitCode::FAILURE, std::process::ExitCode::from))
+        }
+        Err(error) => Err(error).context("cannot confine FFmpeg in an AppContainer"),
+    }
+}
+
+/// The full path of `program`, found the way a shell would, with links
+/// resolved: the folder that holds the real file is what must be readable.
+#[cfg(windows)]
+fn locate(program: &OsStr) -> Result<PathBuf> {
+    let direct = PathBuf::from(program);
+    let found = if direct.components().count() > 1 {
+        direct
+    } else {
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE".to_owned());
+        let names: Vec<PathBuf> = std::iter::once(direct.clone())
+            .chain(extensions.split(';').filter(|e| !e.is_empty()).map(|e| {
+                let mut name = program.to_owned();
+                name.push(e);
+                PathBuf::from(name)
+            }))
+            .collect();
+        std::env::var_os("PATH")
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+                    .find(|p| p.is_file())
+            })
+            .with_context(|| format!("cannot find {}", Path::new(program).display()))?
+    };
+    let real = std::fs::canonicalize(&found)
+        .with_context(|| format!("cannot find {}", found.display()))?;
+    // `icacls` does not take the `\\?\` form canonicalize returns.
+    let text = real.to_string_lossy();
+    Ok(text.strip_prefix(r"\\?\").map_or(real.clone(), PathBuf::from))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn enter_here(
     require: bool,
     read: &[PathBuf],
