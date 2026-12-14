@@ -502,6 +502,22 @@ pub struct Recovered {
     pub stats: DecodeStats,
     /// Video frames a listing read, for formats that read only a part (else `None`).
     pub listed_frames: Option<u64>,
+    /// Files that could not be given back whole (not written). Empty when everything came.
+    pub damaged: Vec<Damaged>,
+    /// The records after the last one read could not be named (a loss in a record's head and
+    /// no table): files may be missing that are not in `damaged`.
+    pub names_lost: bool,
+}
+
+/// A file the video holds but whose data is lost beyond repair.
+#[derive(Clone, Debug)]
+pub struct Damaged {
+    /// Its path in the video.
+    pub path: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Where in the video the loss is, as `h:mm:ss`, when it could be found.
+    pub at: Option<String>,
 }
 
 /// Recover and decrypt what `inputs` store into the new directory `output`.
@@ -545,6 +561,8 @@ pub fn decode(
             bytes: summary.bytes,
             stats,
             listed_frames: None,
+            damaged: Vec::new(),
+            names_lost: false,
         });
         Ok(())
     })?;
@@ -616,7 +634,14 @@ pub fn list(
     let summary = pellicula_archive::list(&mut unpacked, visit).map_err(explain)?;
     drop(unpacked);
     let stats = source.finish()?;
-    Ok(Recovered { files: summary.files, bytes: summary.bytes, stats, listed_frames: None })
+    Ok(Recovered {
+        files: summary.files,
+        bytes: summary.bytes,
+        stats,
+        listed_frames: None,
+        damaged: Vec::new(),
+        names_lost: false,
+    })
 }
 
 /// Decrypt the age file read from `source`.

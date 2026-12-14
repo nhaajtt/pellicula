@@ -498,6 +498,27 @@ fn decode(
         "{} files, {} bytes recovered from {} video frames",
         found.files, found.bytes, found.stats.video_frames
     )?;
+    if !found.damaged.is_empty() || found.names_lost {
+        out.flush()?;
+        let mut err = io::stderr();
+        for d in &found.damaged {
+            let at = d.at.as_ref().map_or(String::new(), |a| format!(", lost at {a} of the video"));
+            writeln!(err, "damaged, not written: {} ({} bytes{at})", d.path, d.size)?;
+        }
+        if found.names_lost {
+            writeln!(
+                err,
+                "the table of contents is lost and a record's head with it: files after the last \
+                 one read cannot be named, there may be more"
+            )?;
+        }
+        bail!(
+            "not everything came back: {} files were given back whole, {} could not be (listed above){}",
+            found.files,
+            found.damaged.len(),
+            if found.names_lost { ", and more cannot be named" } else { "" }
+        );
+    }
     Ok(())
 }
 

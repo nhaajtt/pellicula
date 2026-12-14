@@ -22,7 +22,7 @@ use pellicula_codec::{
 use crate::ffmpeg::VideoReader;
 use crate::meter::Meter;
 use crate::ops::{
-    Health, LossReport, Recovered, explain, into_place, open_stream, open_stream_seekable,
+    Damaged, Health, LossReport, Recovered, explain, into_place, open_stream, open_stream_seekable,
 };
 use crate::probe;
 
@@ -232,13 +232,19 @@ fn open_table<'m>(
     input: &Path,
     identities: &[Box<dyn age::Identity>],
     meter: &'m Meter,
+    check_head: bool,
 ) -> Result<(StreamInfo, impl Read + Seek + use<'m>, Index, Vec<Entry>), Failure> {
     let (info, reader) = seek_reader(ffmpeg, input, meter)?;
     let mut stream = open_stream_seekable(reader, identities).map_err(Failure::Fatal)?;
     let fallback = |e| Failure::Fallback(explain(e));
     let total =
         stream.seek(SeekFrom::End(0)).map_err(|e| Failure::Fallback(anyhow::Error::new(e)))?;
-    let index = Index::open(&mut stream, total, Some(info.stream_id)).map_err(fallback)?;
+    let index = if check_head {
+        Index::open(&mut stream, total, Some(info.stream_id))
+    } else {
+        Index::open_without_head(&mut stream, total)
+    }
+    .map_err(fallback)?;
     let mut entries = Vec::new();
     index
         .entries(&mut stream, |e| {
@@ -288,6 +294,256 @@ fn stats_of(info: &StreamInfo, reader: &Reader2<impl pellicula_codec::BodySource
     }
 }
 
+/// The data frame a read failed on, if it failed because a frame is lost beyond repair.
+fn lost_frame(error: &anyhow::Error) -> Option<u64> {
+    error.chain().find_map(|cause| {
+        let io = cause.downcast_ref::<io::Error>()?;
+        io.get_ref()?.downcast_ref::<pellicula_codec::FrameLost>().map(|f| f.0)
+    })
+}
+
+/// Where in the video each body frame was seen: one pass over every frame.
+struct Seen {
+    good: Vec<bool>,
+    at: Vec<u64>,
+    fps: f64,
+    hold: u8,
+}
+
+impl Seen {
+    fn scan(ffmpeg: &OsStr, input: &Path, info: &StreamInfo, meter: &Meter) -> Result<Self> {
+        let plan = info.plan().context("impossible group shape")?;
+        let total = plan.total_frames();
+        ensure!(total <= 1 << 25, "the video holds more frames than the map can follow");
+        let size = usize::try_from(total).context("too many frames")?;
+        let mut good = vec![false; size];
+        let mut at = vec![u64::MAX; size];
+        let payload = info.layout.payload_len();
+        let mut scan = FrameSource::new(
+            Frames { video: Some(VideoReader::open(ffmpeg, input)?), meter: Some(meter) },
+            info.clone(),
+        );
+        while let Some((seq, body, when)) = scan.next_body_at()? {
+            if let Some(slot) = usize::try_from(seq).ok().filter(|&i| i < size) {
+                good[slot] = body.is_some_and(|b| b.len() == payload);
+                at[slot] = when;
+            }
+        }
+        let fps = probe::timing(ffmpeg, input).map_or(30.0, |(_, fps)| fps);
+        Ok(Self { good, at, fps, hold: info.hold })
+    }
+
+    /// Seconds into the video where body frame `seq` stands, from the frames around it
+    /// (a cut breaks any straight line).
+    fn seconds(&self, seq: u64) -> f64 {
+        let total = u64::try_from(self.at.len()).unwrap_or(u64::MAX);
+        let index = |s: u64| usize::try_from(s).ok().and_then(|i| self.at.get(i)).copied();
+        let before = (0..seq).rev().find(|&s| index(s).is_some_and(|a| a != u64::MAX));
+        let after = (seq + 1..total).find(|&s| index(s).is_some_and(|a| a != u64::MAX));
+        #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+        let frame = match (before, after) {
+            (Some(b), Some(a)) => {
+                let (ab, aa) = (index(b).unwrap_or(0) as f64, index(a).unwrap_or(0) as f64);
+                ab + (seq - b) as f64 * (aa - ab) / (a - b) as f64
+            }
+            (Some(b), None) => {
+                index(b).unwrap_or(0) as f64 + (seq - b) as f64 * f64::from(self.hold)
+            }
+            (None, Some(a)) => {
+                (index(a).unwrap_or(0) as f64 - (a - seq) as f64 * f64::from(self.hold)).max(0.0)
+            }
+            (None, None) => 0.0,
+        };
+        frame / self.fps
+    }
+}
+
+/// Files that were not given back, with where in the video the loss is.
+fn name_damaged(
+    ffmpeg: &OsStr,
+    input: &Path,
+    info: &StreamInfo,
+    meter: &Meter,
+    lost: Vec<(String, u64, u64)>,
+) -> Vec<Damaged> {
+    let seen = if lost.is_empty() { None } else { Seen::scan(ffmpeg, input, info, meter).ok() };
+    let plan = info.plan();
+    lost.into_iter()
+        .map(|(path, size, frame)| {
+            let at = seen.as_ref().zip(plan.as_ref()).and_then(|(seen, plan)| {
+                let (_, _, _, seq) = plan.locate_data(frame)?;
+                Some(clock(seen.seconds(seq)))
+            });
+            Damaged { path, size, at }
+        })
+        .collect()
+}
+
+/// What `extract_each` gave back.
+struct Gave {
+    files: u64,
+    bytes: u64,
+    lost: Vec<(usize, u64)>,
+}
+
+/// Give back every file of `wanted` that is whole into the new folder `partial`, through the
+/// table: a file is written under its name only when all of it was read and checked, and a
+/// file whose data is lost is skipped, whatever happened to the others. Directories last.
+fn extract_each(
+    index: &Index,
+    stream: &mut (impl Read + Seek),
+    wanted: &[&Entry],
+    partial: &Path,
+) -> Result<Gave> {
+    fs::create_dir(partial).with_context(|| format!("cannot create {}", partial.display()))?;
+    let scratch = container2::Scratch::beside(partial).map_err(explain)?;
+    let place = |e: &Entry| e.path.split('/').fold(partial.to_owned(), |p, part| p.join(part));
+    let mut gave = Gave { files: 0, bytes: 0, lost: Vec::new() };
+    for (i, e) in wanted.iter().copied().enumerate().filter(|(_, e)| !e.dir) {
+        let target = place(e);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        let part = scratch.path().join(i.to_string());
+        match index.extract(stream, e, &part) {
+            Ok(()) => {
+                fs::rename(&part, &target)
+                    .with_context(|| format!("cannot create {}", target.display()))?;
+                gave.files += 1;
+                gave.bytes += e.size;
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&part);
+                let err = explain(err);
+                match lost_frame(&err) {
+                    Some(frame) => gave.lost.push((i, frame)),
+                    None => return Err(err),
+                }
+            }
+        }
+    }
+    // directories last, deepest first, so that the times of their contents do not undo theirs
+    for e in wanted.iter().rev().copied().filter(|e| e.dir) {
+        index.extract(stream, e, &place(e)).map_err(explain)?;
+    }
+    Ok(gave)
+}
+
+/// Nothing at all could be given back: no folder is made.
+#[derive(Debug)]
+struct NothingWhole;
+
+impl std::fmt::Display for NothingWhole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no file could be given back whole")
+    }
+}
+
+impl std::error::Error for NothingWhole {}
+
+/// The table cannot be read: walk the records from the head through the seekable stream, step
+/// over every file whose data is lost (its record's head says where the next one starts) and
+/// give back the ones that are whole.
+fn walk_records(
+    ffmpeg: &OsStr,
+    input: &Path,
+    output: &Path,
+    identities: &[Box<dyn age::Identity>],
+    max_bytes: u64,
+    meter: &Meter,
+) -> Result<Recovered> {
+    let (info, reader) = seek_reader(ffmpeg, input, meter).map_err(Failure::into_error)?;
+    let mut stream = open_stream_seekable(reader, identities)?;
+    let mut found = None;
+    let placed = into_place(output, |partial| {
+        let lost =
+            |e: &io::Error| e.get_ref()?.downcast_ref::<pellicula_codec::FrameLost>().map(|f| f.0);
+        let walked = container2::salvage_seek(
+            &mut stream,
+            partial,
+            max_bytes,
+            Some(info.stream_id),
+            &lost,
+            |_, _| {},
+        )
+        .map_err(explain)?;
+        let nothing = walked.files.is_empty() && walked.dirs == 0;
+        found = Some(walked);
+        if nothing { Err(NothingWhole.into()) } else { Ok(()) }
+    });
+    let walked = match (placed, found) {
+        (Ok(()), Some(w)) => w,
+        (Err(e), Some(w)) if e.downcast_ref::<NothingWhole>().is_some() => w,
+        (Err(e), _) => return Err(e),
+        (Ok(()), None) => bail!("nothing was recovered"),
+    };
+    Ok(Recovered {
+        files: u64::try_from(walked.files.len()).unwrap_or(u64::MAX),
+        bytes: walked.files.iter().map(|f| f.1).sum(),
+        stats: stats_for(&info, meter),
+        listed_frames: None,
+        damaged: name_damaged(ffmpeg, input, &info, meter, walked.damaged),
+        names_lost: walked.lost_head,
+    })
+}
+
+/// Read the table and give back every file that is whole (see [`extract_each`]).
+fn recover_whole(
+    ffmpeg: &OsStr,
+    input: &Path,
+    output: &Path,
+    only: &[String],
+    identities: &[Box<dyn age::Identity>],
+    max_bytes: u64,
+    meter: &Meter,
+) -> Result<Recovered> {
+    // the head may be in the lost part: the table is bound to the data by age, not by it
+    let table = open_table(ffmpeg, input, identities, meter, false);
+    let (info, mut stream, index, entries) = match table {
+        Ok(found) => found,
+        Err(failure) => {
+            let error = failure.into_error();
+            // the table itself is in the lost part: walk the records instead
+            return if only.is_empty() && lost_frame(&error).is_some() {
+                walk_records(ffmpeg, input, output, identities, max_bytes, meter)
+            } else {
+                Err(error)
+            };
+        }
+    };
+    let picked: Vec<&Entry> =
+        if only.is_empty() { entries.iter().collect() } else { select(&entries, only)? };
+    let total = picked.iter().filter(|e| !e.dir).try_fold(0u64, |sum, e| sum.checked_add(e.size));
+    ensure!(
+        total.is_some_and(|t| t <= max_bytes),
+        "the files are larger than the limit of {max_bytes} bytes; raise it with --max-size"
+    );
+    let mut gave = None;
+    let placed = into_place(output, |partial| {
+        let g = extract_each(&index, &mut stream, &picked, partial)?;
+        let nothing = g.files == 0 && !g.lost.is_empty();
+        gave = Some(g);
+        // nothing whole: no folder is made
+        if nothing { Err(NothingWhole.into()) } else { Ok(()) }
+    });
+    let g = match (placed, gave) {
+        (Ok(()), Some(g)) => g,
+        (Err(e), Some(g)) if e.downcast_ref::<NothingWhole>().is_some() => g,
+        (Err(e), _) => return Err(e),
+        (Ok(()), None) => bail!("nothing was recovered"),
+    };
+    let lost = g.lost.iter().map(|&(i, f)| (picked[i].path.clone(), picked[i].size, f)).collect();
+    Ok(Recovered {
+        files: g.files,
+        bytes: g.bytes,
+        stats: stats_for(&info, meter),
+        listed_frames: None,
+        damaged: name_damaged(ffmpeg, input, &info, meter, lost),
+        names_lost: false,
+    })
+}
+
 /// Recover everything a format 2 video stores, into a new directory.
 pub(crate) fn decode(
     ffmpeg: &OsStr,
@@ -317,7 +573,7 @@ pub(crate) fn decode(
         },
     };
     let mut unpacked = None;
-    into_place(output, |partial| {
+    let linear = into_place(output, |partial| {
         let reader = Reader2::new(info.clone(), source(ffmpeg, input, &info, Some(meter))?)?;
         let mut stream = open_stream(reader, identities)?;
         let summary = container2::unpack(
@@ -330,13 +586,22 @@ pub(crate) fn decode(
         .map_err(explain)?;
         unpacked = Some(summary);
         Ok(())
-    })?;
+    });
+    if let Err(e) = linear {
+        // a hole that cannot be repaired: give back every file that is whole
+        if lost_frame(&e).is_none() {
+            return Err(e);
+        }
+        return recover_whole(ffmpeg, input, output, &[], identities, max_bytes, meter);
+    }
     let summary = unpacked.context("nothing was recovered")?;
     Ok(Recovered {
         files: summary.files,
         bytes: summary.bytes,
         stats: stats_for(&info, meter),
         listed_frames: None,
+        damaged: Vec::new(),
+        names_lost: false,
     })
 }
 
@@ -351,7 +616,7 @@ pub(crate) fn list(
     mut visit: impl FnMut(&str, Option<u64>),
 ) -> Result<Recovered> {
     let input = one_video(inputs)?;
-    match open_table(ffmpeg, input, identities, meter) {
+    match open_table(ffmpeg, input, identities, meter, true) {
         Ok((info, _, _, entries)) => {
             let (mut files, mut bytes) = (0u64, 0u64);
             for e in &entries {
@@ -366,6 +631,8 @@ pub(crate) fn list(
                 bytes,
                 stats: stats_for(&info, meter),
                 listed_frames: Some(meter.done()),
+                damaged: Vec::new(),
+                names_lost: false,
             });
         }
         Err(Failure::Fatal(e)) => match end_is_missing(&e) {
@@ -394,6 +661,8 @@ pub(crate) fn list(
         bytes: summary.bytes,
         stats: stats_for(&info, meter),
         listed_frames: None,
+        damaged: Vec::new(),
+        names_lost: false,
     })
 }
 
@@ -428,39 +697,10 @@ pub(crate) fn decode_only(
 ) -> Result<Recovered> {
     let input = one_video(inputs)?;
     ensure!(!output.exists(), "{} already exists", output.display());
-    let (info, mut stream, index, entries) =
-        open_table(ffmpeg, input, identities, meter).map_err(Failure::into_error)?;
-    let wanted = select(&entries, only)?;
-    let total = wanted.iter().filter(|e| !e.dir).try_fold(0u64, |sum, e| sum.checked_add(e.size));
-    ensure!(
-        total.is_some_and(|t| t <= max_bytes),
-        "the files asked for are larger than the limit of {max_bytes} bytes; raise it with --max-size"
-    );
-    let (mut files, mut bytes) = (0u64, 0u64);
-    into_place(output, |partial| {
-        fs::create_dir(partial).with_context(|| format!("cannot create {}", partial.display()))?;
-        let place = |e: &Entry| e.path.split('/').fold(partial.to_owned(), |p, part| p.join(part));
-        for e in wanted.iter().copied().filter(|e| !e.dir) {
-            let target = place(e);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("cannot create {}", parent.display()))?;
-            }
-            index.extract(&mut stream, e, &target).map_err(explain)?;
-            files += 1;
-            bytes += e.size;
-        }
-        // directories last, deepest first, so that the times of their contents do not undo theirs
-        for e in wanted.iter().rev().copied().filter(|e| e.dir) {
-            index.extract(&mut stream, e, &place(e)).map_err(explain)?;
-        }
-        Ok(())
-    })
-    .context(
+    recover_whole(ffmpeg, input, output, only, identities, max_bytes, meter).context(
         "reading only part of the video did not work; `decode` without `--only` reads all of it \
          and is the reference",
-    )?;
-    Ok(Recovered { files, bytes, stats: stats_for(&info, meter), listed_frames: None })
+    )
 }
 
 /// Read every data frame of a format 2 video, repairing what can be repaired.
@@ -594,22 +834,9 @@ pub(crate) fn verify_map(
     let input = one_video(inputs)?;
     let (info, _) = probe(ffmpeg, input, meter)?;
     let plan = info.plan().context("impossible group shape")?;
-    let total = plan.total_frames();
-    ensure!(total <= 1 << 25, "the video holds more frames than the map can follow");
-    let size = usize::try_from(total).context("too many frames")?;
-    let mut good = vec![false; size];
-    let mut seen_at = vec![u64::MAX; size];
     let payload = info.layout.payload_len();
-    let mut scan = FrameSource::new(
-        Frames { video: Some(VideoReader::open(ffmpeg, input)?), meter: Some(meter) },
-        info.clone(),
-    );
-    while let Some((seq, body, at)) = scan.next_body_at()? {
-        if let Some(slot) = usize::try_from(seq).ok().filter(|&i| i < size) {
-            good[slot] = body.is_some_and(|b| b.len() == payload);
-            seen_at[slot] = at;
-        }
-    }
+    let seen = Seen::scan(ffmpeg, input, &info, meter)?;
+    let good = &seen.good;
     let copy_data = info
         .copy
         .len()
@@ -621,7 +848,7 @@ pub(crate) fn verify_map(
         |seq| usize::try_from(seq).ok().and_then(|i| good.get(i)).copied().unwrap_or(false),
         copy_covers,
     );
-    let fps = probe::timing(ffmpeg, input).map_or(30.0, |(_, fps)| fps);
+    let fps = seen.fps;
     let lost = u64::try_from(map.lost.len()).unwrap_or(u64::MAX);
     let beyond = u64::try_from(map.unrecoverable.len()).unwrap_or(u64::MAX);
     let mut text = String::new();
@@ -631,27 +858,7 @@ pub(crate) fn verify_map(
         let share = lost as f64 * 100.0 / map.body_frames.max(1) as f64;
         let _ =
             writeln!(text, "lost frames {lost} of {} body frames ({share:.2} %)", map.body_frames);
-        // where a lost frame sat in the video: from the frames around it
-        let at_of = |seq: u64| -> f64 {
-            let index = |s: u64| usize::try_from(s).ok().and_then(|i| seen_at.get(i)).copied();
-            let before = (0..seq).rev().find(|&s| index(s).is_some_and(|a| a != u64::MAX));
-            let after = (seq + 1..total).find(|&s| index(s).is_some_and(|a| a != u64::MAX));
-            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
-            let frame = match (before, after) {
-                (Some(b), Some(a)) => {
-                    let (ab, aa) = (index(b).unwrap_or(0) as f64, index(a).unwrap_or(0) as f64);
-                    ab + (seq - b) as f64 * (aa - ab) / (a - b) as f64
-                }
-                (Some(b), None) => {
-                    index(b).unwrap_or(0) as f64 + (seq - b) as f64 * f64::from(info.hold)
-                }
-                (None, Some(a)) => (index(a).unwrap_or(0) as f64
-                    - (a - seq) as f64 * f64::from(info.hold))
-                .max(0.0),
-                (None, None) => 0.0,
-            };
-            frame / fps
-        };
+        let at_of = |seq: u64| seen.seconds(seq);
         let mut runs: Vec<(u64, u64)> = Vec::new();
         for &seq in &map.lost {
             match runs.last_mut() {
@@ -700,7 +907,7 @@ pub(crate) fn verify_map(
     }
     if beyond > 0 && !identities.is_empty() {
         use std::fmt::Write as _;
-        let said = match open_table(ffmpeg, input, identities, meter) {
+        let said = match open_table(ffmpeg, input, identities, meter, true) {
             Ok((_, _, _, entries)) => {
                 let start = seek_reader(ffmpeg, input, meter).ok().and_then(|(_, mut r)| {
                     let mut head =

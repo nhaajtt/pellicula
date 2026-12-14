@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Format 2: when frames of a video are lost beyond repair, `decode` (and
+  `decode --only`) now writes every file that is whole, names each damaged file
+  with the time of the loss, does not write any part of a damaged file, ends
+  with a line that says it is not everything, and exits with status 1. If the
+  table of contents is in the lost part, it walks the records and steps over the
+  lost files. Files are written beside the output first, so a file named like
+  another file's temporary name is no longer deleted by mistake.
+
 - Format 2 videos are written with a key frame at least every 60 video frames
   (120 at `safe`) instead of FFmpeg's 250, so reading a part of a video starts
   nearer to what it needs. Measured with the real writer: -0.1 % size at `fast`,

@@ -576,6 +576,25 @@ anything cannot be rebuilt. Tested: the files `decode --only` refuses on a
 video with a hole beyond repair are exactly the files the map names, and
 every other file comes back byte for byte.
 
+**What `decode` gives back when frames are lost beyond repair.** Every file
+that is whole (6) is written under its name, whatever happened to the others;
+a file whose data is lost is not written, not even in part. A file is written
+into a scratch folder beside the destination (never into it, so no name in the
+video can meet it) and moved to its name when it is whole. Each damaged file is
+named on standard error with its size and the time of the loss in the video
+(`damaged, not written: PATH (N bytes, lost at h:mm:ss of the video)`); the
+last line says "not everything came back" and the exit status is 1. A partial
+result never ends with the line of a complete one. If no file at all can be
+given back no folder is made. The same holds for `--only`: the files asked
+for that are whole are written, the others named. When the table is in the
+lost part, `decode` walks the records from the head through the seekable stream:
+a record's head says where the next one starts, so a file whose data is lost is
+stepped over and the walk goes on after it; a loss inside a record's head ends
+the walk (where the next one starts is not known), which the last line says
+("more cannot be named"). A video whose end is missing still stops at the first
+data frame that cannot be rebuilt (above); going on after the hole there is not
+done.
+
 ## 8. Leader
 
 A volume MAY begin with a leader for people, and SHOULD. `--no-leader` omits it.

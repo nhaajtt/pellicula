@@ -569,7 +569,12 @@ fn the_map_names_where_frames_are_lost_and_which_files_they_hit() {
     // exactly the file or nothing: and what it refuses is what the map said
     let all = pellicula(&["decode", "big-hole.mp4", "all", "-P", "pw.txt"], &s.0);
     assert_eq!(all.status.code(), Some(1));
-    assert!(!s.0.join("all").exists());
+    // the whole files are given back; the damaged ones are not written
+    let given: Vec<String> = read_all(&s.0.join("all"))
+        .into_iter()
+        .map(|(p, _)| p.trim_start_matches("album/").to_owned())
+        .collect();
+    assert!(given.len() + hit.len() == names.len() && hit.iter().all(|h| !given.contains(h)));
     let originals = read_all(&s.0.join("album"));
     let mut refused = Vec::new();
     for (i, name) in names.iter().enumerate() {
@@ -634,4 +639,96 @@ fn a_format_2_video_has_a_key_frame_often_enough_to_read_parts_of_it() {
         );
         assert!(ok(&["verify", &video], &s.0).contains("complete"), "{setting}");
     }
+}
+
+/// Cut a window out of the video, decode: every file the map does not name comes back byte for
+/// byte, the ones it names are listed as damaged and not written, the last line and the exit
+/// code say it is not everything.
+#[test]
+fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-partial");
+    let names = encode_set(&s.0);
+    let originals = read_all(&s.0.join("album"));
+    let mut saw_damage = 0;
+    for (n, (from, to)) in
+        [("0", "4.5"), ("8", "12.5"), ("18", "22.5"), ("30", "34.5")].iter().enumerate()
+    {
+        let video = format!("hole-{n}.mp4");
+        cut_out(&s.0, from, to, &video);
+        let map = pellicula(&["verify", &video, "--map", "-P", "pw.txt"], &s.0);
+        let shown = String::from_utf8_lossy(&map.stdout).into_owned();
+        let mut hit: Vec<String> = shown
+            .split("files hit")
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .filter(|l| l.trim().starts_with("album/"))
+            .map(|l| l.trim().trim_start_matches("album/").to_owned())
+            .collect();
+        hit.sort();
+        let out = format!("out-{n}");
+        let got = pellicula(&["decode", &video, &out, "-P", "pw.txt"], &s.0);
+        let err = String::from_utf8_lossy(&got.stderr).into_owned();
+        let table_ok = !shown.contains("table cannot be read");
+        if map.status.code() == Some(0) {
+            assert_eq!(got.status.code(), Some(0), "{video}: {err}");
+            continue;
+        }
+        assert_eq!(got.status.code(), Some(1), "{video}: {err}");
+        assert!(
+            err.trim_end().lines().last().unwrap().contains("not everything"),
+            "{video}: the last line must say it: {err}"
+        );
+        let mut written: Vec<String> = if s.0.join(&out).exists() {
+            read_all(&s.0.join(&out))
+                .into_iter()
+                .map(|(p, bytes)| {
+                    let p = p.trim_start_matches("album/").to_owned();
+                    let want =
+                        originals.iter().find(|(o, _)| *o == p).expect("a file not in the set");
+                    assert!(want.1 == bytes, "{video}: {p} is written but is not what was stored");
+                    p
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        written.sort();
+        if table_ok {
+            assert!(!hit.is_empty(), "{video}: map names no file but decode lost some: {shown}");
+            let mut damaged: Vec<String> = err
+                .lines()
+                .filter_map(|l| l.strip_prefix("damaged, not written: album/"))
+                .map(|l| l.split(" (").next().unwrap().to_owned())
+                .collect();
+            damaged.sort();
+            assert_eq!(damaged, hit, "{video}: damaged files and the map's files differ");
+            let mut all: Vec<String> = written.iter().chain(&damaged).cloned().collect();
+            all.sort();
+            assert_eq!(
+                all,
+                {
+                    let mut n = names.clone();
+                    n.sort();
+                    n
+                },
+                "{video}: a file is neither written nor named"
+            );
+            assert!(err.contains("lost at 0:"), "{video}: no time of the loss: {err}");
+            saw_damage += 1;
+        }
+        assert!(written.iter().all(|w| !hit.contains(w)), "{video}: a damaged file was written");
+        assert!(
+            fs::read_dir(&s.0).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".part")),
+            "{video}: scratch left behind"
+        );
+    }
+    assert!(saw_damage >= 2, "only {saw_damage} windows hit files; the test shows nothing");
 }

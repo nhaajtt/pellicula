@@ -623,6 +623,17 @@ impl Index {
         Ok(Self { total, toc: read_trailer(r, total)? })
     }
 
+    /// Open the table without reading the head of the container, which may be in a part of
+    /// the stream that is lost: the table stands in the same age file, so it is bound to the
+    /// data by age's authentication, not by the head.
+    ///
+    /// # Errors
+    ///
+    /// The trailer or table cannot be read.
+    pub fn open_without_head<R: Read + Seek>(r: &mut R, total: u64) -> Result<Self, ArchiveError> {
+        Ok(Self { total, toc: read_trailer(r, total)? })
+    }
+
     /// Visit every entry of the table in order. Nothing is allocated by what
     /// the table claims; each entry is checked before the next is read.
     ///
@@ -771,6 +782,43 @@ pub struct Cut {
     pub got: u64,
 }
 
+/// A folder for half-written files, next to a destination and not in it, so that no name of
+/// the video can meet one of its files. Removed when dropped, on every way out.
+pub struct Scratch(PathBuf);
+
+impl Scratch {
+    /// Make a new folder beside `dest` (same drive, so a file moves in by rename).
+    ///
+    /// # Errors
+    ///
+    /// The folder cannot be made.
+    pub fn beside(dest: &Path) -> Result<Self, ArchiveError> {
+        let name =
+            dest.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
+        for n in 0..1000u32 {
+            let dir = dest.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io_at("cannot create", &dir)(e)),
+            }
+        }
+        Err(ArchiveError::Malformed("no free name for a scratch folder"))
+    }
+
+    /// The folder.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// What [`salvage`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Salvaged {
@@ -782,6 +830,11 @@ pub struct Salvaged {
     pub cut: Option<Cut>,
     /// True if the walk reached the table: nothing of the records is missing.
     pub reached_table: bool,
+    /// Files whose data is lost beyond repair (path, size, the frame the read failed on); only
+    /// [`salvage_seek`] steps over a loss.
+    pub damaged: Vec<(String, u64, u64)>,
+    /// The walk stopped at a loss in a record's head: what follows cannot be named.
+    pub lost_head: bool,
 }
 
 /// Walk the records of a container whose end is missing, from the start, and write every
@@ -819,6 +872,8 @@ pub fn salvage<R: Read>(
             Err(e) => return Err(io_at("cannot create", dest)(e)),
         }
     }
+    let scratch = dest.map(Scratch::beside).transpose()?;
+    let mut counter = 0u64;
     let mut found = Salvaged::default();
     let mut checker = Checker::new();
     let mut dirs: Vec<(PathBuf, Meta)> = Vec::new();
@@ -862,23 +917,21 @@ pub fn salvage<R: Read>(
             ArchiveError::TooLarge { declared: bytes.saturating_add(e.size), limit: max_bytes },
         )?;
         let mut data = (&mut r).take(e.stored);
-        let written = match &target {
-            Some(target) => {
-                let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
-                let part = target.with_file_name(format!(
-                    ".{}.cut-short",
-                    name.unwrap_or_else(|| "file".to_owned())
-                ));
-                let result = write_file(&mut data, &e, Some(&part));
-                match result {
+        let written = match (&target, &scratch) {
+            (Some(target), Some(scratch)) => {
+                // written beside the destination, never in it: no name in the video can meet it
+                counter += 1;
+                let part = scratch.path().join(format!("{counter}"));
+                match write_file(&mut data, &e, Some(&part)) {
                     Ok(()) => fs::rename(&part, target).map_err(io_at("cannot create", target)),
                     Err(err) => {
+                        // `part` was created by this call alone; write_file refuses an existing one
                         let _ = fs::remove_file(&part);
                         Err(err)
                     }
                 }
             }
-            None => write_file(&mut data, &e, None),
+            _ => write_file(&mut data, &e, None),
         };
         match written {
             Ok(()) => {
@@ -897,6 +950,120 @@ pub fn salvage<R: Read>(
             // anything else (a full disk, a record that breaks a rule) is not a cut stream
             Err(err) => return Err(err),
         }
+    }
+    for (path, meta) in dirs.into_iter().rev() {
+        apply_meta(&path, meta, true);
+    }
+    Ok(found)
+}
+
+/// Like [`salvage`] for a stream that can be searched, whose table is unreadable but whose
+/// length is known: a file whose data is lost (`lost` says which read errors mean that, giving
+/// the frame) is skipped, and the walk goes on at the next record, whose place the damaged
+/// record's own (authenticated) head gives. A loss in a record's head ends the walk, because
+/// where the next record starts is then not known (`lost_head`).
+///
+/// # Errors
+///
+/// As [`salvage`].
+#[allow(clippy::too_many_lines)]
+pub fn salvage_seek<R: Read + Seek>(
+    input: &mut R,
+    dest: &Path,
+    max_bytes: u64,
+    stream_id: Option<[u8; 8]>,
+    lost: &dyn Fn(&io::Error) -> Option<u64>,
+    mut visit: impl FnMut(&str, Option<u64>),
+) -> Result<Salvaged, ArchiveError> {
+    let seek = |r: &mut R, pos: u64| {
+        r.seek(SeekFrom::Start(pos)).map(|_| ()).map_err(io_stream("cannot read the container"))
+    };
+    seek(input, 0)?;
+    let head: [u8; 16] = read_array(&mut *input)?;
+    if &head[..8] != HEAD_MAGIC {
+        return Err(ArchiveError::Malformed("wrong signature"));
+    }
+    if stream_id.is_some_and(|id| id != head[8..]) {
+        return Err(ArchiveError::Malformed("the container belongs to another video"));
+    }
+    match fs::create_dir(dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(ArchiveError::DestinationExists(dest.to_owned()));
+        }
+        Err(e) => return Err(io_at("cannot create", dest)(e)),
+    }
+    let scratch = Scratch::beside(dest)?;
+    let (mut found, mut checker, mut bytes) = (Salvaged::default(), Checker::new(), 0u64);
+    let mut dirs: Vec<(PathBuf, Meta)> = Vec::new();
+    let (mut pos, mut counter) = (HEAD_LEN, 0u64);
+    loop {
+        seek(input, pos)?;
+        let mut r = BufReader::new(&mut *input);
+        // the head of a record: a loss or the end of the data here ends the walk
+        let head = (|| {
+            let [tag] = read_array::<1>(&mut r)?;
+            if tag == TOC_MAGIC[0] {
+                return Ok(None);
+            }
+            if tag != TAG_DIR && tag != TAG_FILE {
+                return Err(ArchiveError::Malformed("unknown entry type"));
+            }
+            let flags = if tag == TAG_FILE { read_array::<1>(&mut r)?[0] } else { 0 };
+            read_body(&mut r, tag, flags, tag == TAG_FILE).map(Some)
+        })();
+        let mut e = match head {
+            Ok(Some(e)) => e,
+            Ok(None) => {
+                found.reached_table = true;
+                break;
+            }
+            Err(ArchiveError::Io { source, .. }) if lost(&source).is_some() => {
+                found.lost_head = true;
+                break;
+            }
+            Err(err) => return Err(err),
+        };
+        e.offset = pos;
+        checker.admit(&e)?;
+        let next = pos.saturating_add(e.record_len());
+        let target = e.path.split('/').fold(dest.to_owned(), |p, part| p.join(part));
+        check_extracted_length(dest, &e.path)?;
+        if e.dir {
+            visit(&e.path, None);
+            fs::create_dir(&target).map_err(io_at("cannot create", &target))?;
+            dirs.push((target, e.meta));
+            found.dirs += 1;
+            pos = next;
+            continue;
+        }
+        bytes = bytes.checked_add(e.size).filter(|&t| t <= max_bytes).ok_or(
+            ArchiveError::TooLarge { declared: bytes.saturating_add(e.size), limit: max_bytes },
+        )?;
+        counter += 1;
+        let part = scratch.path().join(counter.to_string());
+        let mut data = (&mut r).take(e.stored);
+        let written = write_file(&mut data, &e, Some(&part));
+        match written {
+            Ok(()) => {
+                fs::rename(&part, &target).map_err(io_at("cannot create", &target))?;
+                apply_meta(&target, e.meta, false);
+                visit(&e.path, Some(e.size));
+                found.files.push((e.path.clone(), e.size));
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&part);
+                let frame = match &err {
+                    ArchiveError::Io { source, .. } => lost(source),
+                    _ => None,
+                };
+                match frame {
+                    Some(frame) => found.damaged.push((e.path.clone(), e.size, frame)),
+                    None => return Err(err),
+                }
+            }
+        }
+        pos = next;
     }
     for (path, meta) in dirs.into_iter().rev() {
         apply_meta(&path, meta, true);

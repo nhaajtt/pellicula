@@ -382,3 +382,202 @@ fn salvage_refuses_what_is_not_a_cut_stream() {
             .is_err()
     );
 }
+
+/// Whole files must survive whatever names the video holds: a file that looks like a
+/// temporary name of another file, in either order and in other letter case.
+#[test]
+fn salvage_keeps_every_file_when_names_look_like_temporary_names() {
+    for (n, names) in [
+        vec![".a.txt.cut-short", "a.txt"],
+        vec![".A.TXT.cut-short", "a.txt"],
+        vec!["a.txt", "b.txt", ".b.txt.cut-short", ".a.txt.cut-short"],
+        vec!["d/.f.cut-short", "d/f", ".d.part"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = Tmp::new(&format!("lookalike{n}"));
+        let src = t.0.join("src");
+        for name in &names {
+            let p = src.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, format!("content of {name}").repeat(50)).unwrap();
+        }
+        let bytes = {
+            let mut v = Vec::new();
+            let plan = container2::plan(&src, false).unwrap();
+            container2::write(&plan, ID, &mut v).unwrap();
+            v
+        };
+        // whole stream, then cut inside the last record: all earlier files must stay
+        for end in [bytes.len(), bytes.len() / 2] {
+            let out = t.0.join(format!("out{end}"));
+            let found =
+                container2::salvage(&bytes[..end], Some(&out), u64::MAX, Some(ID), |_, _| {})
+                    .unwrap();
+            for (path, size) in &found.files {
+                let got = fs::read(out.join(path)).unwrap();
+                assert_eq!(got.len() as u64, *size, "{path}");
+                assert_eq!(got, fs::read(t.0.join(path)).unwrap(), "{path}");
+            }
+            if end == bytes.len() {
+                assert_eq!(found.files.len(), names.len(), "set {n}");
+            }
+            // nothing else lies beside the output or in it
+            let beside: Vec<_> = fs::read_dir(&t.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|s| s.rsplit('.').next() == Some("part"))
+                .collect();
+            assert!(beside.is_empty(), "scratch left behind: {beside:?}");
+        }
+    }
+}
+
+/// A stream that fails in the middle of a file (a lost frame): the file is not written, the
+/// ones before it are, and the scratch folder is gone.
+#[test]
+fn salvage_after_a_read_error_leaves_only_whole_files() {
+    struct Breaks<'a>(&'a [u8], usize);
+    impl std::io::Read for Breaks<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.1 >= self.0.len() {
+                return Err(std::io::Error::other("frame lost"));
+            }
+            let n = buf.len().min(self.0.len() - self.1).min(100);
+            buf[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+    let t = Tmp::new("breaks");
+    let src = t.0.join("src");
+    fs::create_dir_all(&src).unwrap();
+    for (name, n) in [("one", 3000), ("two", 6000), ("three", 9000)] {
+        fs::write(src.join(name), noise(n)).unwrap();
+    }
+    let mut bytes = Vec::new();
+    container2::write(&container2::plan(&src, false).unwrap(), ID, &mut bytes).unwrap();
+    for cut in (40..bytes.len() - 40).step_by(701) {
+        let out = t.0.join(format!("o{cut}"));
+        let found = container2::salvage(
+            Breaks(&bytes[..cut], 0),
+            Some(&out),
+            u64::MAX,
+            Some(ID),
+            |_, _| {},
+        )
+        .unwrap();
+        for (path, size) in &found.files {
+            assert_eq!(fs::read(out.join(path)).unwrap(), fs::read(t.0.join(path)).unwrap());
+            assert_eq!(fs::metadata(out.join(path)).unwrap().len(), *size);
+        }
+        let n = fs::read_dir(out.join("src")).map_or(0, Iterator::count);
+        assert_eq!(n, found.files.len(), "extra entries under the output at {cut}");
+        assert!(
+            fs::read_dir(&t.0).unwrap().all(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_none_or(|x| x != "part"))
+        );
+    }
+}
+
+#[derive(Debug)]
+struct Gone(u64);
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "lost {}", self.0)
+    }
+}
+impl std::error::Error for Gone {}
+
+/// A stream with a hole: a read that touches it fails, as a lost frame does.
+struct Holey {
+    inner: Cursor<Vec<u8>>,
+    hole: std::ops::Range<u64>,
+}
+impl std::io::Read for Holey {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let at = self.inner.position();
+        // like a chunk reader: a read stops where the lost part begins
+        let want = if at < self.hole.start {
+            buf.len().min((self.hole.start - at) as usize)
+        } else {
+            buf.len()
+        };
+        let (buf, end) = (&mut buf[..want], at + want as u64);
+        if at < self.hole.end && end > self.hole.start {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                Gone(self.hole.start),
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+impl std::io::Seek for Holey {
+    fn seek(&mut self, p: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(p)
+    }
+}
+
+/// Without a table, a hole in a file's data costs that file only; a hole in a record's head
+/// ends the walk and says so.
+#[test]
+fn the_walk_without_a_table_steps_over_a_lost_file_and_stops_at_a_lost_head() {
+    let t = Tmp::new("walkhole");
+    let src = t.0.join("src");
+    fs::create_dir_all(&src).unwrap();
+    for (name, n) in [("a", 3000), ("b", 7000), ("c", 5000), ("d", 4000)] {
+        fs::write(src.join(name), noise(n + name.len())).unwrap();
+    }
+    let mut bytes = Vec::new();
+    container2::write(&container2::plan(&src, false).unwrap(), ID, &mut bytes).unwrap();
+    let mut cur = Cursor::new(bytes.clone());
+    let index = Index::open(&mut cur, bytes.len() as u64, Some(ID)).unwrap();
+    let mut entries = Vec::new();
+    index
+        .entries(&mut cur, |e| {
+            entries.push(e);
+            Ok(())
+        })
+        .unwrap();
+    let find = |p: &str| entries.iter().find(|e| e.path.ends_with(p)).unwrap().clone();
+    let lost = |e: &std::io::Error| e.get_ref()?.downcast_ref::<Gone>().map(|g| g.0);
+    // hole in the middle of b's data
+    let b = find("/b");
+    let mid = b.offset + (b.end() - b.offset) / 2;
+    let mut r = Holey { inner: Cursor::new(bytes.clone()), hole: mid..mid + 10 };
+    let out = t.0.join("o1");
+    let found =
+        container2::salvage_seek(&mut r, &out, u64::MAX, Some(ID), &lost, |_, _| {}).unwrap();
+    let mut names: Vec<_> =
+        found.files.iter().map(|f| f.0.rsplit('/').next().unwrap().to_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["a", "c", "d"]);
+    assert_eq!(found.damaged.len(), 1);
+    assert!(found.damaged[0].0.ends_with("/b") && !found.lost_head && found.reached_table);
+    assert!(!out.join("src/b").exists());
+    for n in ["a", "c", "d"] {
+        assert_eq!(fs::read(out.join("src").join(n)).unwrap(), fs::read(src.join(n)).unwrap());
+    }
+    // hole in the head of c: a and b are given, the walk stops and says so
+    let c = find("/c");
+    let mut r = Holey { inner: Cursor::new(bytes.clone()), hole: c.offset..c.offset + 3 };
+    let out = t.0.join("o2");
+    let found =
+        container2::salvage_seek(&mut r, &out, u64::MAX, Some(ID), &lost, |_, _| {}).unwrap();
+    assert!(found.lost_head && !found.reached_table);
+    assert_eq!(found.files.len(), 2);
+    assert!(!out.join("src/c").exists() && !out.join("src/d").exists());
+    // no scratch folder is left beside either output
+    assert!(
+        fs::read_dir(&t.0).unwrap().all(|e| e
+            .unwrap()
+            .path()
+            .extension()
+            .is_none_or(|x| x != "part"))
+    );
+}
