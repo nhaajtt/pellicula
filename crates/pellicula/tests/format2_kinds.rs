@@ -13,7 +13,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all};
+use common::{
+    Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all, reference_python,
+};
 
 /// The twelve kinds: sizes around one frame (3 341 bytes at profile 8) and one age chunk
 /// (65 536), compressible and not, names in other scripts, deep and long names, an empty file,
@@ -201,7 +203,7 @@ fn twelve_kinds_of_files_read_every_way() {
         judge(&video, &got, &files, &[]);
     }
     // the Python reader, written from the document alone, on the clean video
-    if let Some(python) = std::env::var_os("PELLICULA_REFERENCE_PYTHON") {
+    if let Some(python) = reference_python() {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/decode2.py");
         let run = Command::new(python)
             .arg("-I")

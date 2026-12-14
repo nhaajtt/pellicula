@@ -26,7 +26,7 @@ use crate::ops::{
     Damaged, Health, LossReport, Recovered, explain, into_place, open_stream, open_stream_seekable,
 };
 use crate::probe;
-use crate::vols::{Frames, Multi, Set, label};
+use crate::vols::{Frames, Multi, Part, Set, label};
 
 /// How many video frames to look at before giving up on finding a header.
 const DETECT_FRAMES: u64 = 3000;
@@ -205,8 +205,8 @@ fn seek_reader<'m>(
 ) -> Result<(StreamInfo, Reader2<Multi<At<'m>>>), Failure> {
     let (info, edges) = probe(ffmpeg, set, meter).map_err(Failure::Fatal)?;
     let mut parts = Vec::new();
-    for (i, (volume, edge)) in set.volumes.iter().zip(&edges).enumerate() {
-        let Some((duration, fps)) = probe::timing(ffmpeg, &volume.path) else {
+    let seeker = |path: &Path, edge: &Edges| -> Result<SeekSource<At<'m>>, Failure> {
+        let Some((duration, fps)) = probe::timing(ffmpeg, path) else {
             return Err(Failure::Fallback(anyhow::anyhow!(
                 "the length and frame rate of the video could not be read (ffprobe is needed to \
                  read only a part of a video)"
@@ -221,8 +221,21 @@ fn seek_reader<'m>(
             }
             None => Anchor { time: duration, seq: first.seq },
         };
-        let video = At { ffmpeg: ffmpeg.to_owned(), input: volume.path.clone(), meter };
-        let src = SeekSource::new(video, info.clone(), first, last, fps, duration);
+        let video = At { ffmpeg: ffmpeg.to_owned(), input: path.to_owned(), meter };
+        Ok(SeekSource::new(video, info.clone(), first, last, fps, duration))
+    };
+    for (i, (volume, edge)) in set.volumes.iter().zip(&edges).enumerate() {
+        let src = seeker(&volume.path, edge)?;
+        // a second copy that cannot be used is no loss: it is only a help
+        let spare = set.spares.get(&i).and_then(|copy| {
+            let (tail, seconds) =
+                probe_end(ffmpeg, &copy.path, &set.first().header, meter, false).ok()?;
+            let edge = Edges {
+                first: (copy.first_index, copy.first_seq()),
+                last: tail.last_body.map(|(seq, index)| (seconds, index, seq)),
+            };
+            seeker(&copy.path, &edge).ok()
+        });
         // the sequence numbers this volume answers for: from its own first frame (the whole
         // start for volume 0 or a video alone) to where the next volume begins, or, when volumes
         // lie between, to its own last frame
@@ -235,7 +248,7 @@ fn seek_reader<'m>(
                 edge.last.map_or(next.first_seq(), |(_, _, seq)| seq + 1).min(next.first_seq())
             }
         };
-        parts.push((start, end, src));
+        parts.push(Part { start, end, source: src, spare });
     }
     let reader =
         Reader2::new(info.clone(), Multi::new(parts)).map_err(|e| Failure::Fatal(e.into()))?;
@@ -838,10 +851,10 @@ fn only_after_full_pass(
     max_bytes: u64,
     meter: &Meter,
 ) -> Result<Recovered> {
-    let name =
-        output.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
-    let full = output.with_file_name(format!(".{name}.{}.full.part", std::process::id()));
-    ensure!(!full.exists(), "{} is in the way", full.display());
+    // the whole read goes into a scratch folder that says whose it is, so that a run which is
+    // killed leaves nothing for good
+    let scratch = container2::Scratch::beside(output)?;
+    let full = scratch.path().join("full");
     let result = (|| -> Result<Recovered> {
         let mut found = decode(ffmpeg, inputs, &full, identities, max_bytes, meter)?;
         let mut files = 0u64;
@@ -897,7 +910,7 @@ fn only_after_full_pass(
         found.bytes = bytes;
         Ok(found)
     })();
-    let _ = fs::remove_dir_all(&full);
+    drop(scratch);
     result
 }
 
@@ -986,9 +999,18 @@ fn salvage(walk: &Walk<'_>, meter: &Meter, visit: impl FnMut(&str, Option<u64>))
         }
     };
     let whole: Vec<String> = found.files.iter().map(|(path, _)| path.clone()).collect();
+    let more = if set.is_one() {
+        String::new()
+    } else {
+        format!(
+            "The set goes on after volume {}: the next video is not here, or the end of this \
+             one is cut off. ",
+            label(set.volumes[set.volumes.len() - 1].number)
+        )
+    };
     let mut said = format!(
         "the video has no end: its last frames are missing or unreadable, and with them the \
-         table of contents. The data can be read up to {upto}. Whole files: {}",
+         table of contents. {more}The data can be read up to {upto}. Whole files: {}",
         if whole.is_empty() {
             "none".to_owned()
         } else {

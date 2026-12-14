@@ -139,6 +139,9 @@ pub(crate) fn label(number: u16) -> u32 {
 #[derive(Debug, Clone)]
 pub(crate) struct Set {
     pub(crate) volumes: Vec<Volume>,
+    /// A second copy of a volume, by the index of the volume it copies: what a frame lost in
+    /// the first is taken from.
+    pub(crate) spares: BTreeMap<usize, Volume>,
 }
 
 fn short(id: [u8; 8]) -> String {
@@ -222,16 +225,20 @@ impl Set {
         let given: Vec<PathBuf> = found.iter().map(|v| v.path.clone()).collect();
         found.sort_by_key(Volume::first_seq);
         let mut volumes: Vec<Volume> = Vec::new();
+        let mut spares: BTreeMap<usize, Volume> = BTreeMap::new();
         for v in found {
             match volumes.last() {
                 Some(last) if last.number == v.number || last.first_seq() == v.first_seq() => {
                     notes.push(format!(
-                        "volume {} was given twice ({} and {}): {} is not read",
+                        "volume {} was given twice ({} and {}): {} is read only for the frames \
+                         that {} has lost",
                         label(v.number),
                         names(&[&last.path]),
                         names(&[&v.path]),
-                        names(&[&v.path])
+                        names(&[&v.path]),
+                        names(&[&last.path])
                     ));
+                    spares.entry(volumes.len() - 1).or_insert(v);
                 }
                 _ => volumes.push(v),
             }
@@ -244,7 +251,7 @@ impl Set {
                     .to_owned(),
             );
         }
-        let set = Self { volumes };
+        let set = Self { volumes, spares };
         let gone = set.missing();
         if !gone.is_empty() {
             let list = gone.iter().map(|n| label(*n).to_string()).collect::<Vec<_>>().join(", ");
@@ -295,23 +302,38 @@ impl Set {
     }
 }
 
+/// One volume as a seeking source, and a second copy of it that is asked for what the first
+/// has lost.
+pub(crate) struct Part<V: VideoAt> {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) source: SeekSource<V>,
+    pub(crate) spare: Option<SeekSource<V>>,
+}
+
 /// A source of frames made of one seeking source for each volume, each answering for the
 /// sequence numbers its volume holds, and nothing for the others.
 pub(crate) struct Multi<V: VideoAt> {
-    parts: Vec<(u64, u64, SeekSource<V>)>,
+    parts: Vec<Part<V>>,
 }
 
 impl<V: VideoAt> Multi<V> {
-    pub(crate) fn new(parts: Vec<(u64, u64, SeekSource<V>)>) -> Self {
+    pub(crate) fn new(parts: Vec<Part<V>>) -> Self {
         Self { parts }
     }
 }
 
 impl<V: VideoAt> BodySource for Multi<V> {
     fn payload(&mut self, seq: u64) -> io::Result<Option<Vec<u8>>> {
-        for (start, end, source) in &mut self.parts {
-            if (*start..*end).contains(&seq) {
-                return source.payload(seq);
+        for part in &mut self.parts {
+            if (part.start..part.end).contains(&seq) {
+                let found = part.source.payload(seq)?;
+                if found.is_none() {
+                    if let Some(spare) = &mut part.spare {
+                        return spare.payload(seq);
+                    }
+                }
+                return Ok(found);
             }
         }
         Ok(None)

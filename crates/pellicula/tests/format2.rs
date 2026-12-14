@@ -752,6 +752,11 @@ fn only_reads_the_whole_video_once_when_jumping_is_not_possible() {
         .unwrap();
     assert!(piped.status.success());
     fs::write(s.0.join("pipe.mkv"), &piped.stdout).unwrap();
+    // what an earlier run of this very read left when it was killed
+    let stale = s.0.join(".one.999999999.0.part");
+    fs::create_dir_all(stale.join("full")).unwrap();
+    fs::write(stale.join(".pellicula-scratch"), "pellicula scratch folder of process 999999999\n")
+        .unwrap();
     let got = pellicula(
         &["decode", "pipe.mkv", "one", "-P", "pw.txt", "--only", "album/deep/text.txt"],
         &s.0,
@@ -764,6 +769,15 @@ fn only_reads_the_whole_video_once_when_jumping_is_not_possible() {
         fs::read(s.0.join("album/deep/text.txt")).unwrap()
     );
     assert!(!s.0.join("one/album/a.bin").exists(), "only what was asked for is written");
+    assert!(!stale.exists(), "the leftover of a killed run was not cleared");
+    assert!(
+        fs::read_dir(&s.0).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".part")),
+        "scratch left behind"
+    );
     // a name that is not in the video is still refused, and so is a wrong key
     let bad = pellicula(&["decode", "pipe.mkv", "two", "-P", "pw.txt", "--only", "nope"], &s.0);
     assert!(!bad.status.success() && !s.0.join("two").exists());

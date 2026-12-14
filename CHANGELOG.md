@@ -8,7 +8,9 @@
   volume costs only the files that lie in it; they are named ("in volume 2, which
   is missing"), all other files come back whole, the list still names every file,
   the last line says it is not everything and the exit status is 1. A volume given
-  twice is read once, a stray video is set aside, and volumes of two different
+  twice is read once, except for the frames that are lost in the first copy: those
+  are taken from the second, so two damaged copies together can make a good one.
+  A stray video is set aside, and volumes of two different
   encodes (even of the same files) are refused with a sentence that names which
   files belong to which set.
 
@@ -17,6 +19,9 @@
   scratch folder the killed one left (only one that names a process that is gone).
   A video whose table is lost together with data frames now gives back the files
   that are whole instead of stopping with an error.
+
+- Format 2: when the last volume of a set is missing, the message says what to
+  look for (the next video is not here, or the end of this one is cut off).
 
 - Format 2: `decode --only` on a video that cannot be read by jumping (no usable
   index or length in its container) no longer refuses: it says so, reads the

@@ -9,7 +9,9 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all};
+use common::{
+    Scratch, cut_out, ffmpeg, have_ffmpeg, noise, ok, pellicula, read_all, reference_python,
+};
 
 const BIG: [&str; 4] = ["big1.bin", "big2.bin", "big3.bin", "big4.bin"];
 
@@ -150,7 +152,7 @@ fn volumes_in_any_order_under_any_name_give_everything_back() {
     let r: Vec<&str> = renamed.iter().map(String::as_str).collect();
     assert_all_back(&decode(&s.0, &r, "renamed", &[]), &files, "renamed");
     // the Python reader takes the volumes as well, in any order
-    if let Some(python) = std::env::var_os("PELLICULA_REFERENCE_PYTHON") {
+    if let Some(python) = reference_python() {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/decode2.py");
         let backwards: Vec<&str> = r.iter().rev().copied().collect();
         let run = std::process::Command::new(python)
@@ -234,6 +236,12 @@ fn the_last_volume_missing_is_a_video_without_an_end() {
     assert!(
         run.err.contains("the video has no end") && run.err.contains("of volume"),
         "{}",
+        run.err
+    );
+    let after = format!("The set goes on after volume {}", vols.len() - 1);
+    assert!(
+        run.err.contains(&after) && run.err.contains("the next video is not here"),
+        "it must say what to look for: {}",
         run.err
     );
     assert!(!run.written.is_empty(), "no whole file came back from the volumes that are there");
@@ -341,4 +349,57 @@ fn a_video_that_is_not_a_volume_is_set_aside_and_a_lone_volume_says_what_it_is()
     assert!(lone.written.is_empty() && !s.0.join("lone").exists());
     assert!(!lone.err.contains("panicked"), "{}", lone.err);
     let _ = lone.out;
+}
+
+/// Two copies of one volume that are each damaged, at different places: the frames one has lost
+/// the other still holds, and everything comes back (and with only one of them it does not).
+#[test]
+fn two_damaged_copies_of_a_volume_make_one_good() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let (s, files, vols) = set("f2-vol-two-bad");
+    fs::copy(s.0.join(&vols[1]), s.0.join("a.mp4")).unwrap();
+    cut_out(&s.0, "0.5", "3", "bad-early.mp4");
+    cut_out(&s.0, "7", "9.5", "bad-late.mp4");
+    let mut v: Vec<&str> = vols.iter().map(String::as_str).collect();
+    v[1] = "bad-early.mp4";
+    let alone = decode(&s.0, &v, "alone-out", &[]);
+    assert_partial(&alone, &files, "one bad copy");
+    v.insert(2, "bad-late.mp4");
+    let both = decode(&s.0, &v, "both-out", &[]);
+    assert_all_back(&both, &files, "two bad copies");
+    assert!(both.err.contains("volume 2 was given twice"), "{}", both.err);
+    // and in the other order
+    let mut w = vec![vols[0].as_str(), "bad-late.mp4", "bad-early.mp4"];
+    w.extend(vols[2..].iter().map(String::as_str));
+    assert_all_back(&decode(&s.0, &w, "swap-out", &[]), &files, "two bad copies, swapped");
+}
+
+/// A video site re-encodes every volume at its own bit rate and at 25 frames per second instead
+/// of 30; the set is read as a set, from the files as downloaded.
+#[test]
+fn a_whole_set_re_encoded_by_a_video_site_is_read_as_a_set() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let (s, files, vols) = set("f2-vol-site");
+    let mut site: Vec<String> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let name = format!("site.{:03}.mp4", i + 1);
+        ffmpeg(
+            &["-i", v, "-r", "25", "-c:v", "libx264", "-b:v", "3M", "-pix_fmt", "yuv420p", &name],
+            &s.0,
+        );
+        site.push(name);
+    }
+    let v: Vec<&str> = site.iter().map(String::as_str).collect();
+    assert_all_back(&decode(&s.0, &v, "site-out", &[]), &files, "set at 25 fps");
+    // and a listing of the set, which jumps by the table
+    let mut args = vec!["list"];
+    args.extend(&v);
+    args.extend(["-P", "pw.txt"]);
+    let listed = pellicula(&args, &s.0);
+    let shown = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.status.success() && shown.contains("zz-last.txt"), "{shown}");
 }

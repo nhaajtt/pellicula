@@ -14,6 +14,18 @@ pub(crate) fn have_ffmpeg() -> bool {
     found
 }
 
+/// The Python that has what `reference/decode2.py` needs, from `PELLICULA_REFERENCE_PYTHON`.
+/// A run that sets `PELLICULA_REQUIRE_REFERENCE` (the gate) must have it: a test that is skipped
+/// there would look like one that passed.
+pub(crate) fn reference_python() -> Option<std::ffi::OsString> {
+    let python = std::env::var_os("PELLICULA_REFERENCE_PYTHON");
+    assert!(
+        python.is_some() || std::env::var_os("PELLICULA_REQUIRE_REFERENCE").is_none(),
+        "PELLICULA_REFERENCE_PYTHON must name a Python with lz4, numpy and pyrage"
+    );
+    python
+}
+
 pub(crate) fn pellicula(args: &[&str], dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pellicula")).args(args).current_dir(dir).output().unwrap()
 }
