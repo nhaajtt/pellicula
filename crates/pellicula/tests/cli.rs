@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use pellicula_codec::{EncodeParams, Layout, StreamEncoder};
+use pellicula_codec::{EncodeParams, FRAME_LEN, Layout, StreamDecoder, StreamEncoder};
 
 fn have_ffmpeg() -> bool {
     let found = Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
@@ -142,7 +142,7 @@ fn compress(plain: &[u8]) -> Vec<u8> {
 
 /// Encrypt with the age library itself, not with the program.
 fn seal(plain: &[u8], public: &str) -> Vec<u8> {
-    let recipient: age::x25519::Recipient = public.parse().unwrap();
+    let recipient: pellicula::keys::Recipient = public.parse().unwrap();
     let recipients: [&dyn age::Recipient; 1] = [&recipient];
     let encryptor = age::Encryptor::with_recipients(recipients.into_iter()).unwrap();
     let mut sealed = Vec::new();
@@ -558,6 +558,123 @@ fn only_the_right_key_or_passphrase_opens_a_video() {
     assert!(
         fails(&["decode", "pass.mp4", "no", "--passphrase"], dir).contains("--passphrase-file")
     );
+}
+
+/// The stream a video carries, as bytes, read without the program.
+fn stream_of(video: &str, dir: &Path) -> Vec<u8> {
+    use std::io::Read;
+    let mut child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i", video])
+        .args(["-vf", "scale=1920:1080", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut decoder = StreamDecoder::new(Vec::new());
+    let mut frame = vec![0u8; FRAME_LEN];
+    while out.read_exact(&mut frame).is_ok() {
+        decoder.push_frame(&frame).unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+    decoder.finish().unwrap().0
+}
+
+/// The official `age` and `age-keygen` programs, when `PELLICULA_TEST_AGE`
+/// names the folder they are in (CI downloads a pinned release into one).
+fn official_age() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("PELLICULA_TEST_AGE")?);
+    let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        exe("age").is_file() && exe("age-keygen").is_file(),
+        "no age programs in {}",
+        dir.display()
+    );
+    Some(dir)
+}
+
+fn age_program(age: &Path, name: &str) -> Command {
+    Command::new(age.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// Keys, in both directions, between this program and the official `age`:
+/// a hybrid key made by either opens what the other locked, and so does a
+/// classic one.
+#[test]
+fn keys_and_streams_work_with_the_official_age_in_both_directions() {
+    let Some(age) = official_age() else { return };
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("official-age");
+    let dir = &scratch.0;
+    let data = noise(60_000);
+    fs::create_dir_all(dir.join("album")).unwrap();
+    fs::write(dir.join("album/photo.raw"), &data).unwrap();
+
+    // 1. A key made by the official program locks a video; this program opens it.
+    let made = age_program(&age, "age-keygen")
+        .args(["-o", "official.key"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", stderr(&made));
+    let public = age_program(&age, "age-keygen")
+        .args(["-y", "official.key"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(public.status.success());
+    let public = String::from_utf8(public.stdout).unwrap();
+    assert!(public.trim().starts_with("age1pq1"), "the official program should make hybrid keys");
+    fs::write(dir.join("official.pub"), &public).unwrap();
+    ok(&["encode", "album", "a.mp4", "-R", "official.pub", "--preset", "safe"], dir);
+    ok(&["decode", "a.mp4", "restored-a", "-i", "official.key"], dir);
+    assert_eq!(fs::read(dir.join("restored-a/album/photo.raw")).unwrap(), data);
+
+    for classic in [false, true] {
+        let name = if classic { "classic" } else { "ours" };
+        let key = format!("{name}.key");
+        let pubkey = format!("{name}.key.pub");
+        let video = format!("{name}.mp4");
+        let extra: &[&str] = if classic { &["--classic"] } else { &[] };
+        ok(&[&["keygen", &key][..], extra].concat(), dir);
+
+        // 2. The official program locks a stream to our public key; we open it.
+        let sealed_by_age = {
+            let plain = compress(&archive_of("secret.bin", &data));
+            fs::write(dir.join("plain.lz4"), plain).unwrap();
+            let out = age_program(&age, "age")
+                .args(["-e", "-R", &pubkey, "-o", "plain.age", "plain.lz4"])
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {}", stderr(&out));
+            fs::read(dir.join("plain.age")).unwrap()
+        };
+        video_of(&sealed_by_age, dir, &format!("{name}-from-age.mp4"));
+        ok(&["decode", &format!("{name}-from-age.mp4"), &format!("{name}-out-1"), "-i", &key], dir);
+        assert_eq!(fs::read(dir.join(format!("{name}-out-1/secret.bin"))).unwrap(), data);
+
+        // 3. We lock a video to our key; the official program opens its stream.
+        ok(&["encode", "album", &video, "-R", &pubkey, "--preset", "safe"], dir);
+        fs::write(dir.join(format!("{name}.age")), stream_of(&video, dir)).unwrap();
+        let out = age_program(&age, "age")
+            .args(["-d", "-i", &key, "-o", &format!("{name}.lz4"), &format!("{name}.age")])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {}", stderr(&out));
+        let lz4 = fs::read(dir.join(format!("{name}.lz4"))).unwrap();
+        let mut archive = Vec::new();
+        std::io::Read::read_to_end(&mut lz4_flex::frame::FrameDecoder::new(&lz4[..]), &mut archive)
+            .unwrap_or(0);
+        assert!(archive.starts_with(b"PLAR"), "{name}: the stream did not open as an archive");
+        assert!(
+            archive.windows(data.len()).any(|w| w == &data[..]),
+            "{name}: file content missing"
+        );
+    }
 }
 
 #[test]

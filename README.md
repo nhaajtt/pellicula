@@ -50,7 +50,7 @@ clicks, and archives with the two programs: `pellicula`, for the terminal, and
 `pellicula-gui`, the desktop app. They are not signed, so Windows asks before
 running them. Or build them:
 
-    cargo install --locked --path crates/pellicula       # Rust 1.85 or newer
+    cargo install --locked --path crates/pellicula       # Rust 1.87 or newer
     cargo install --locked --path crates/pellicula-gui   # Rust 1.95 or newer
 
 A build of your own needs `ffmpeg` 5.1 or newer (and `yt-dlp` with `deno`, for downloads) on
@@ -74,7 +74,7 @@ Both speak English and Vietnamese, following the system language;
 
 **The commands.**
 
-    pellicula keygen my.key                             # also writes my.key.pub; -p locks the key file with a passphrase
+    pellicula keygen my.key                             # also writes my.key.pub; -p locks the key file with a passphrase; --classic for a short key; --qr also writes my.key.svg, a QR code of the public key
     pellicula encode album album.mp4 -R my.key.pub      # file or directory in
     pellicula fetch https://youtu.be/... back.mp4       # download it again (needs yt-dlp)
     pellicula verify back.mp4                           # still decodable? no key needed
@@ -84,6 +84,26 @@ Both speak English and Vietnamese, following the system language;
 With no key options, `encode`, `list` and `decode` ask for a passphrase;
 `-P` (`--passphrase-file`) reads one from a file. There is no unencrypted
 mode.
+
+**Keys are post-quantum by default.** `keygen` makes a hybrid age key
+(ML-KEM-768 together with X25519, `age1pq1...`). A video collected today by
+anyone who can download it stays closed if a quantum computer is built later,
+and also if ML-KEM turns out to be weak, because the hybrid is only as weak as
+the stronger of the two. The public key is about 1,950 characters, so give it
+as a file (`-R my.key.pub`) or paste it from the clipboard, not by typing.
+`keygen --qr` also writes it as a QR code picture (137 x 137 modules, in
+capitals). Tested: the ZXing decoder read it down to about 2.6 pixels per
+module after blur, rotation, noise and JPEG, and a Rust decoder reads it back
+in the test suite; OpenCV's detector failed at every size, and no phone was
+tried.
+Keys and videos made by version 0.6 (`age1...`, 62 characters) still open, and
+`keygen --classic` still makes one when a tool cannot take the long key. One
+video cannot be locked to both kinds of key at once: age refuses, so that a
+classic key cannot be used to bypass the quantum protection. The `age`
+program (1.3 or later) opens the key files and the encrypted stream. The
+ML-KEM library under age has not been independently audited; the passphrase
+mode (scrypt, a symmetric method) is not affected by quantum computers beyond
+a halving of its strength, and stays a good choice for a strong passphrase.
 
 `pellicula -i` opens the desktop app, when it is beside `pellicula` as in
 the release archives.

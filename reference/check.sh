@@ -15,16 +15,19 @@ head -c 200000 /dev/urandom > album/sub/photo.raw
 seq 1 5000 > album/notes.txt
 : > album/empty
 echo "a passphrase for the reference check" > pw
-"$pellicula" keygen my.key > /dev/null
+"$pellicula" keygen my.key > /dev/null          # hybrid post-quantum
+"$pellicula" keygen classic.key --classic > /dev/null
 
-"$pellicula" encode album cell4.mp4 -R my.key.pub > /dev/null
 "$pellicula" encode album cell8.mp4 --passphrase-file pw --preset safe > /dev/null
-"$pellicula" encode album cell16.mp4 -R my.key.pub --cell 16 --hold 1 \
-    --group-data 40 --group-parity 8 --volume-frames 150 > /dev/null
 
-python "$here/decode.py" cell4.mp4 out4 --identity my.key
+# The hybrid key needs the official age program; without it only classic keys are checked.
+if command -v age > /dev/null; then keyfile=my.key; keypub=my.key.pub; else keyfile=classic.key; keypub=classic.key.pub; fi
+"$pellicula" encode album cell4.mp4 -R "$keypub" > /dev/null
+"$pellicula" encode album cell16.mp4 -R "$keypub" --cell 16 --hold 1 \
+    --group-data 40 --group-parity 8 --volume-frames 150 > /dev/null
+python "$here/decode.py" cell4.mp4 out4 --identity "$keyfile"
 python "$here/decode.py" cell8.mp4 out8 --passphrase-file pw
-python "$here/decode.py" cell16.*.mp4 out16 --identity my.key
+python "$here/decode.py" cell16.*.mp4 out16 --identity "$keyfile"
 for out in out4 out8 out16; do
     diff -r album "$out/album"
 done

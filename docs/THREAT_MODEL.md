@@ -38,6 +38,7 @@ artifact.
 | Threat | Measure |
 |---|---|
 | A1 reads content or metadata | Everything, including file names and sizes, is encrypted before any error correction or framing. No home-made cryptography: the encryption layer is the age format. The length is padded before encryption. |
+| A1 collects the video now and decrypts it later (a quantum computer) | New keys are hybrid: the file key is wrapped with ML-KEM-768 and X25519 together (age `mlkem768x25519`), so recovering it needs breaking both. Videos on public hosts are exactly the data this attack collects. Classic X25519 keys and videos made with them still open, but only a hybrid or passphrase video has this protection; age refuses to lock one file to both kinds, so a classic key cannot be added to weaken a hybrid video. A passphrase (scrypt) is symmetric: Grover's search halves its strength, so use a long one. |
 | A2 alters data | Authenticated encryption per chunk; chunk order and the end of the stream are authenticated, so truncation and reordering are detected. |
 | A2 causes partial output | Output is written next to the destination and moved into place only after the last chunk authenticates and the archive ends cleanly. |
 | A2 or A3 forges frame headers | Headers are outside the encryption and are treated as hints. A forged header can make decoding fail, never succeed with wrong data. |
@@ -80,7 +81,11 @@ connect to a listening socket on this computer or start another program
 - **The approximate size is visible.** Padding hides the exact length; the
   number of frames still shows the size to within about 12 %.
 - **Provenance attestation is produced only when the repository is public.**
-- **The age library used has not had an independent audit.**
+- **The age library used has not had an independent audit, and neither has
+  the ML-KEM code under it** (`ml-kem` 0.3, `x-wing` 0.1 and `hpke` 0.15 say
+  so in their own documentation). The hybrid is built so that a flaw in ML-KEM
+  alone does not open a video: X25519 must fall too. A flaw in how the two are
+  combined, or in the library's X25519, is not covered by that argument.
 
 ## Out of scope
 
@@ -97,7 +102,8 @@ connect to a listening socket on this computer or start another program
 
 ## Assumptions
 
-- The age format and its primitives (X25519, scrypt, ChaCha20-Poly1305,
-  HKDF-SHA-256) are sound.
+- The age format and its primitives (X25519 and ML-KEM-768 for hybrid keys,
+  scrypt, ChaCha20-Poly1305, HKDF-SHA-256) are sound; for hybrid keys, at
+  least one of X25519 and ML-KEM-768 is.
 - The operating system's random number generator is sound.
 - The user's key file or passphrase is not known to the attacker.

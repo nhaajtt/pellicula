@@ -64,6 +64,13 @@ enum Command {
         /// Lock the key file with a passphrase, asked for on the terminal.
         #[arg(short, long)]
         passphrase: bool,
+        /// Make a classic X25519 key (62 characters) instead of a hybrid post-quantum one
+        /// (about 1950 characters). Only for a tool that cannot take the long key.
+        #[arg(long)]
+        classic: bool,
+        /// Also write the public key as a QR code picture, KEY.svg, to print or show on a screen.
+        #[arg(long)]
+        qr: bool,
     },
     /// Encrypt a file or directory and turn it into a video.
     #[command(after_help = help::ENCODE)]
@@ -282,21 +289,48 @@ fn report(result: Result<()>) -> ExitCode {
     }
 }
 
+fn keygen(
+    out: &mut impl Write,
+    output: &Path,
+    passphrase: bool,
+    classic: bool,
+    qr: bool,
+) -> Result<()> {
+    let passphrase = if passphrase {
+        Some(secrets::new_passphrase("Passphrase for the key file: ", "Passphrase again: ")?)
+    } else {
+        None
+    };
+    let kind = if classic { keys::KeyKind::Classic } else { keys::KeyKind::Hybrid };
+    let public = keys::generate(output, passphrase, kind)?;
+    writeln!(out, "public key: {public}")?;
+    writeln!(
+        io::stderr(),
+        "The same public key is in {}.pub: give it with -R to whoever locks videos for you.",
+        output.display()
+    )?;
+    if qr {
+        let mut picture = output.as_os_str().to_owned();
+        picture.push(".svg");
+        let picture = PathBuf::from(picture);
+        let svg = keys::qr_svg(&public)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&picture)
+            .and_then(|mut file| file.write_all(svg.as_bytes()))
+            .with_context(|| format!("cannot write {}", picture.display()))?;
+        writeln!(io::stderr(), "QR code of the public key: {}", picture.display())?;
+    }
+    Ok(())
+}
+
 fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
     let meter = Meter::new();
     let mut out = io::stdout().lock();
     match command {
-        Command::Keygen { output, passphrase } => {
-            let passphrase = if passphrase {
-                Some(secrets::new_passphrase(
-                    "Passphrase for the key file: ",
-                    "Passphrase again: ",
-                )?)
-            } else {
-                None
-            };
-            let public = keys::generate(&output, passphrase)?;
-            writeln!(out, "public key: {public}")?;
+        Command::Keygen { output, passphrase, classic, qr } => {
+            keygen(&mut out, &output, passphrase, classic, qr)?;
         }
         Command::Encode {
             input,

@@ -7,7 +7,7 @@ for anything else.
 
     python decode.py VIDEO [VIDEO...] OUTPUT_DIR (--identity KEYFILE | --passphrase-file FILE)
 
-Needs ffmpeg on the path and the packages in requirements.txt.
+Needs ffmpeg on the path and the packages in requirements.txt. A hybrid\npost-quantum key (AGE-SECRET-KEY-PQ-...) is opened by the official `age`\nprogram (1.3 or later), which must be on the path.
 """
 
 import argparse
@@ -175,7 +175,14 @@ def main() -> None:
     if args.identity:
         lines = pathlib.Path(args.identity).read_text().split()
         secret = next(word for word in lines if word.startswith("AGE-SECRET-KEY-"))
-        packed = pyrage.decrypt(sealed, [pyrage.x25519.Identity.from_str(secret)])
+        if secret.startswith("AGE-SECRET-KEY-PQ-"):
+            # Hybrid post-quantum keys: pyrage does not read them yet, so use the official program.
+            done = subprocess.run(["age", "--decrypt", "--identity", args.identity], input=sealed, capture_output=True)
+            if done.returncode:
+                raise SystemExit("age could not open the stream: " + done.stderr.decode(errors="replace"))
+            packed = done.stdout
+        else:
+            packed = pyrage.decrypt(sealed, [pyrage.x25519.Identity.from_str(secret)])
     else:
         phrase = pathlib.Path(args.passphrase_file).read_text().splitlines()[0]
         packed = pyrage.passphrase.decrypt(sealed, phrase)

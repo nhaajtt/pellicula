@@ -25,7 +25,15 @@ pub(crate) const KEYGEN: &str = "\
 Examples:
   pellicula keygen my.key               also writes my.key.pub, safe to share
   pellicula encode album a.mp4 -R my.key.pub
-  pellicula decode a.mp4 restored -i my.key";
+  pellicula decode a.mp4 restored -i my.key
+
+The key is hybrid post-quantum (ML-KEM-768 with X25519): a video collected today
+stays closed if a quantum computer is built later. Its public key is about 1950
+characters, so give it as a file (-R), not typed. Keys made by older versions
+and by the age tool keep working. Only a tool that cannot take the long key needs
+--classic, which makes a 62-character X25519 key and gives no such protection.
+--qr also writes the public key as a QR code picture (my.key.svg), to print or show on a
+screen; it is read by ZXing-based scanners at about 3 pixels per module or more.";
 
 pub(crate) const ENCODE: &str = "\
 Examples:

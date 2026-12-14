@@ -17,8 +17,8 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-age = "0.12.1"
-age-core = "0.12"
+age = "0.13.0"
+age-core = "0.13"
 anstream = "1.0.1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
@@ -27,6 +27,7 @@ getrandom = "0.4.3"
 lz4_flex = "0.14.2"
 pellicula-archive = { version = "0.6.1", path = "../pellicula-archive" }
 pellicula-codec = { path = "../pellicula-codec", version = "0.6.1" }
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 rpassword = "7.5.5"
 sys-locale = "0.3.2"
 
@@ -34,9 +35,10 @@ sys-locale = "0.3.2"
 workspace = true
 
 [dev-dependencies]
-age = "0.12.1"
+age = "0.13.0"
 lz4_flex = "0.14.2"
 pellicula-codec = { path = "../pellicula-codec", version = "0.6.1" }
+rqrr = { version = "0.11.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

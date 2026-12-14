@@ -127,7 +127,7 @@ fn trial(ffmpeg: &OsStr) -> Result<usize> {
     // Any bytes do; these do not repeat with the width of a picture.
     let data: Vec<u8> = (0_u32..40_000).map(|i| (i * i / 7).to_le_bytes()[1]).collect();
     fs::write(place("file"), &data)?;
-    keys::generate(&place("key"), None)?;
+    keys::generate(&place("key"), None, keys::KeyKind::Hybrid)?;
     let job = EncodeJob::new(place("file"), place("video.mp4"), Preset::Fast);
     let recipients = keys::read_recipients(&place("key.pub"))?;
     ops::encode(ffmpeg, &job, keys::recipients_encryptor(&recipients)?, &Meter::new())?;

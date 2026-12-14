@@ -282,7 +282,12 @@ impl<'a> Wizard<'a> {
             "Next: upload it, then use 4 to download it back and 3 to check it before deleting anything.",
             "Tiếp theo: tải lên, rồi dùng 4 để tải về và 3 để kiểm tra trước khi xóa bất cứ thứ gì.",
         );
-        self.say(next)
+        self.say(next)?;
+        let key = self.tr(
+            "To lock with a key you can share instead of a password, run `pellicula keygen my.key`: the key is post-quantum, so the video stays closed against future quantum computers.",
+            "Muốn khóa bằng khóa có thể chia sẻ thay cho mật khẩu, chạy `pellicula keygen my.key`: khóa này chống được máy tính lượng tử sau này.",
+        );
+        self.say(key)
     }
 
     fn decode(&mut self) -> Result<()> {

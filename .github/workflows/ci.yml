@@ -51,7 +51,7 @@ jobs:
           # Minimum supported version of the library and command, keep in
           # step with Cargo.toml. The desktop app needs a newer compiler.
           - os: ubuntu-latest
-            toolchain: "1.85"
+            toolchain: "1.87"
             packages: --workspace --exclude pellicula-gui
     defaults:
       run:
@@ -73,6 +73,14 @@ jobs:
             Windows) choco install ffmpeg --no-progress -y ;;
           esac
           ffmpeg -version | head -n 1
+      - if: runner.os == 'Linux'
+        name: Official age, pinned by checksum
+        run: |
+          curl -fsSL -o age.tgz "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tgz" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/age" && tar -xzf age.tgz -C "$RUNNER_TEMP/age" --strip-components=1 && rm age.tgz
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+          echo "PELLICULA_TEST_AGE=$RUNNER_TEMP/age" >> "$GITHUB_ENV"
       - run: cargo test $PACKAGES --locked
         env:
           PACKAGES: ${{ matrix.packages }}
@@ -128,6 +136,13 @@ jobs:
           python-version: "3.13"
       - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
       - run: pip install --quiet --requirement reference/requirements.txt
+      - name: Official age, pinned by checksum
+        run: |
+          curl -fsSL -o age.tgz "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz"
+          echo "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tgz" | sha256sum --check --status
+          mkdir -p "$RUNNER_TEMP/age" && tar -xzf age.tgz -C "$RUNNER_TEMP/age" --strip-components=1 && rm age.tgz
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+          echo "PELLICULA_TEST_AGE=$RUNNER_TEMP/age" >> "$GITHUB_ENV"
       - run: cargo build --release --locked --package pellicula
       # A decoder written from docs/FORMAT.md alone must read what we write.
       - run: reference/check.sh target/release/pellicula

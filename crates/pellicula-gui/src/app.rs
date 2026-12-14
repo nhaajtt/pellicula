@@ -277,6 +277,7 @@ impl App {
             }
             Lock::KeyFile => {
                 key_field(ui, &mut self.public_key, t.public_key_file, t.choose, &["pub"]);
+                ui.label(RichText::new(t.key_note).small());
             }
         }
 

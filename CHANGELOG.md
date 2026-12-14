@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `keygen` now makes a post-quantum hybrid key by default (age 0.13: ML-KEM-768
+  with X25519). Its public key is a long line of about 1,950 characters, so
+  `keygen` also writes it to the `.pub` file, which `-R` reads. Old keys and
+  videos open as before; `keygen --classic` makes the short key that older
+  `age` programs and older Pellicula read. A video is locked to hybrid keys or
+  to classic keys, not to a mix of both. Tested in both directions with the
+  official `age` 1.4.0 (checked by its SHA-256 in CI). The Rust version needed
+  to build rises from 1.85 to 1.87.
+- `keygen --qr` also writes the public key as a QR code picture. A hybrid key
+  needs a version 30 code (137 modules a side), written in capitals so that it
+  uses the compact mode; a test reads it back with an independent decoder. A
+  public key written in capitals is read.
 - Windows: FFmpeg now runs in an AppContainer. It cannot read your other
   files, open a network connection or start another program.
 - `decode` no longer writes without a limit: by default it stops at the free
