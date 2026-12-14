@@ -304,7 +304,7 @@ fn frames_lost_at_random_are_found_as_a_read_from_the_start_finds_them() {
         for (b, _) in lost.iter().enumerate().filter(|(_, l)| **l) {
             worn[b * HOLD as usize..(b + 1) * HOLD as usize].iter_mut().for_each(|f| *f = black);
         }
-        let name = format!("random loss {case}: {} of {bodies} frames", want);
+        let name = format!("random loss {case}: {want} of {bodies} frames");
         let (read, total) = check(&name, &dark_pool, worn, &info);
         assert!(read < total * 12, "{name}: read {read} video frames of {total}");
     }
