@@ -231,6 +231,7 @@ fn draw(
                             &volumes.start()?,
                             job.crf,
                             job.fps,
+                            None,
                         )?),
                     };
                     writer.write(&luma)?;
@@ -257,6 +258,15 @@ fn draw(
 /// Counts what passes through into the meter.
 /// The same as [`draw`] for format 2: the container is planned and every limit checked
 /// before the first frame is drawn.
+/// The most video frames between key frames in a format 2 video. A reader that takes a few
+/// files out of a video starts decoding at a key frame, so a shorter interval means fewer
+/// frames decoded for nothing; a shorter interval also makes the video larger. Measured on
+/// re-encodes of three test videos (FORMAT-2.md, 6): 60 against FFmpeg's 250 costs +1.6 % at
+/// `fast`, +2.9 % at `balanced` and +6.8 % at `safe`; 120 costs +1.8 % at `safe`.
+const fn keyframe_interval(hold: u8) -> u16 {
+    if hold >= 3 { 120 } else { 60 }
+}
+
 fn draw2(
     ffmpeg: &OsStr,
     job: &EncodeJob,
@@ -306,6 +316,7 @@ fn draw2(
                             &volumes.start()?,
                             job.crf,
                             job.fps,
+                            Some(keyframe_interval(job.hold)),
                         )?),
                     };
                     writer.write(&luma)?;

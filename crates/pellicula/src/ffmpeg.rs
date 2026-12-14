@@ -77,7 +77,14 @@ pub(crate) struct VideoWriter {
 }
 
 impl VideoWriter {
-    pub(crate) fn create(program: &OsStr, output: &Path, crf: u8, fps: u8) -> Result<Self> {
+    /// `keyint`: at most this many video frames between key frames (FFmpeg decides when `None`).
+    pub(crate) fn create(
+        program: &OsStr,
+        output: &Path,
+        crf: u8,
+        fps: u8,
+        keyint: Option<u16>,
+    ) -> Result<Self> {
         // The file exists before FFmpeg starts, so that FFmpeg can be
         // allowed to write this one file and nothing else.
         std::fs::File::create(output)
@@ -86,6 +93,7 @@ impl VideoWriter {
         cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray", "-video_size", SIZE])
             .args(["-framerate", &fps.to_string(), "-i", "pipe:0", "-an"])
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &crf.to_string()])
+            .args(keyint.map(|n| ["-g".to_owned(), n.to_string()]).into_iter().flatten())
             .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4"])
             .arg(file_url(output))
             .stdin(Stdio::piped())

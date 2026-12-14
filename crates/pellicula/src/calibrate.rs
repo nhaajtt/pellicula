@@ -66,7 +66,7 @@ fn rate(layout: Layout, hold: u8, fps: u8) -> u64 {
 ///
 /// When the video cannot be written.
 pub fn make(ffmpeg: &OsStr, output: &Path, seconds: u8, fps: u8, crf: u8) -> Result<String> {
-    let mut video = VideoWriter::create(ffmpeg, output, crf, fps)?;
+    let mut video = VideoWriter::create(ffmpeg, output, crf, fps, None)?;
     for (index, setting) in (0u8..).zip(&SETTINGS) {
         let layout = Layout::from_profile(setting.cell).context("unsupported cell size")?;
         // Whole groups plus one short one, like a real stream.

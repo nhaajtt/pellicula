@@ -497,9 +497,21 @@ frames, against 6.5 MB for the 90 frames themselves; decoding 2 frames
 costs 8.5 MB and 1.1 MB. Applied to the 1 GB payload, whose video is about
 6 GB (1 GB x 72 kB / 13 376 B), the 1 MB file costs 6.8 to 14.8 MB:
 0.11 % to 0.24 % of the video, plus the sample table (7 to 13 bytes per
-frame in the test video: 0.6 to 1.1 MB for 85 692 frames, fetched once). Writers
-SHOULD set a keyframe interval of at most 30 frames (the size cost was not
-measured here).
+frame in the test video: 0.6 to 1.1 MB for 85 692 frames, fetched once). The writer
+therefore sets a keyframe interval (FFmpeg's `-g`, in video frames): **60 at
+`fast`, `balanced` and `max` (hold 1), 120 at `safe` (hold 3)**; FFmpeg's own
+default is 250. How the numbers were chosen (`keyint/run.sh`, the video
+frames of three test videos of 98, 14 and 16 MB encoded again with x264
+`veryfast`, crf 12): against 250, an interval of 60 costs `fast` +1.6 % in
+size, `balanced` +2.9 % and `safe` +6.8 %; 30 costs 3.1, 7.4 and 15.4 %; at
+`safe` 120 costs +1.8 % and 90 +3.2 %. Measured once more with the real
+writer (`kw/run.sh`: a 5 MB random file, the video the writer made against
+the same frames re-encoded with FFmpeg's default of 250): `fast` (488 frames)
+-0.1 %, `balanced` (1764 frames) +2.8 %, `safe` (5292 frames, interval 120)
++1.7 %. The rule was to take the shortest
+interval that costs at most 3 %, which gives 60 for the first two and 120 for
+`safe`. A video written with this setting is no different to a reader: it is
+a hint of the writer, not a part of the format.
 
 **Hosts and containers.** A reader needs random access to the bytes of the file. Measured with a
 local HTTP server that supports `Range` (127.0.0.1) and `ffmpeg -ss T -i URL`

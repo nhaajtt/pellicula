@@ -590,3 +590,48 @@ fn the_map_names_where_frames_are_lost_and_which_files_they_hit() {
     refused.sort();
     assert_eq!(refused, hit, "the files `--only` refuses and the files the map names differ");
 }
+
+/// The most video frames between two key frames of `video`, from ffprobe.
+fn longest_between_key_frames(dir: &Path, video: &str) -> (usize, usize) {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=flags"])
+        .args(["-of", "csv=p=0", video])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let flags: Vec<&str> = text.lines().collect();
+    let keys: Vec<usize> =
+        flags.iter().enumerate().filter(|(_, f)| f.starts_with('K')).map(|(i, _)| i).collect();
+    let longest = keys.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(flags.len());
+    (longest.max(flags.len() - keys.last().unwrap()), flags.len())
+}
+
+#[test]
+fn a_format_2_video_has_a_key_frame_often_enough_to_read_parts_of_it() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-keyframes");
+    fs::create_dir_all(s.0.join("album")).unwrap();
+    fs::write(s.0.join("album/noise.bin"), noise(1_800_000, 21)).unwrap();
+    fs::write(s.0.join("pw.txt"), "format two passphrase\n").unwrap();
+    for (setting, limit) in [("fast", 60), ("balanced", 60), ("safe", 120)] {
+        let video = format!("{setting}.mp4");
+        let mut args =
+            vec!["encode", "album", &video, "-P", "pw.txt", "--format", "2", "-s", setting];
+        if setting == "safe" {
+            args.truncate(args.len() - 2);
+            args.extend(["-s", "safe", "--group-data", "10", "--group-parity", "4"]);
+        }
+        ok(&args, &s.0);
+        let (longest, frames) = longest_between_key_frames(&s.0, &video);
+        assert!(frames > limit * 2, "{setting}: only {frames} frames, the test would show nothing");
+        assert!(
+            longest <= limit,
+            "{setting}: {longest} frames without a key frame, at most {limit}"
+        );
+        assert!(ok(&["verify", &video], &s.0).contains("complete"), "{setting}");
+    }
+}

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Format 2 videos are written with a key frame at least every 60 video frames
+  (120 at `safe`) instead of FFmpeg's 250, so reading a part of a video starts
+  nearer to what it needs. Measured with the real writer: -0.1 % size at `fast`,
+  +2.8 % at `balanced`, +1.7 % at `safe`.
+
 - Format 2 (only with `encode --format 2`; format 1 stays the default):
   `list` and `decode --only PATH...` now read only the part of the video they
   need. `list` reads the table at the end of the video, and `--only` takes the
