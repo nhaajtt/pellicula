@@ -10,11 +10,24 @@ V["reed_solomon"] = {"data": bytes(range(32)).hex(), "parity_32": rs_parity(byte
 # 3. frame table
 tab = frame_table(11, 3, 2, 2)
 V["frame_table"] = {"k": 3, "m": 2, "depth": 2, "data_frames": 11, "p": 4, "order": [("d%d" % t[1]) if t[0] == 'd' else "p(sb%d,g%d,row%d)" % (t[1], t[2], t[3]) for t in tab]}
+# 3b. odd depth 11, k = 3, m = 2, P = 4: N < Q, N = Q, N = Q + 1, N = Q + D - 1 (Q = 33)
+V["layout_d11"] = {"k": 3, "m": 2, "depth": 11, "Q": 33}
+for n in (1, 3, 4, 10, 33, 34, 43, 44):
+    tab = frame_table(n, 3, 2, 11)
+    starts, total = superblock_starts(n, 3, 2, 11)
+    V["layout_d11"]["N=%d" % n] = {"groups_per_superblock": [groups_in(r, n, 3, 11) for _, _, r in starts], "total_frames": total, "superblock_starts": [[a, b, c] for a, b, c in starts],
+      "locate_last_data_frame": list(locate(n - 1, 3, 2, 11, n)),
+      "order": [("d%d" % t[1]) if t[0] == 'd' else "p(sb%d,g%d,row%d)" % (t[1], t[2], t[3]) for t in tab]}
+# 3c. seconds at each setting: stream of that many bytes, k = 223, m = 32, D = 11, header copy included, leader not
+V["seconds"] = {"format1": {}, "format2": {}}
+for name, sz, f1, f2 in seconds_table():
+    V["seconds"]["format1"].setdefault(name, {})[str(sz)] = f1
+    V["seconds"]["format2"].setdefault(name, {})[str(sz)] = f2
 # 4. group parity
 frames = [bytes([1, 2, 3, 4]), bytes([5, 6, 7, 8]), bytes([250, 251, 252, 253])]
 V["group_parity"] = {"data_frames": [f.hex() for f in frames], "m": 2, "parity_frames": [f.hex() for f in group_parity(frames, 2)]}
 # 5. container
-entries = [("dir", "docs"), ("file", "docs/hello.txt", b"hello\n" * 50, True), ("file", "empty", b"", True), ("file", "bytes.bin", bytes(range(256)) * 2, True)]
+entries = [("dir", "docs", 1700000000), ("file", "docs/hello.txt", b"hello\n" * 50, True, 1700000001), ("file", "empty", b"", True), ("file", "bytes.bin", bytes(range(256)) * 2, True, -86400, True)]
 plain, toc_off, toc_len = container(sid, entries)
 V["container"] = {"stream_id": sid.hex(), "plaintext": plain.hex(), "length": len(plain), "toc_offset": toc_off, "toc_length": toc_len, "padme_target": padme_len(len(plain))}
 # 6. age: passphrase file around the small container; second: a container big enough for three chunks

@@ -85,8 +85,16 @@ its length; `N = max(1, ceil(|S| / P))` data frames, data frame `n` holding
 `S[nP .. (n+1)P)` (the last padded with zeros); `Q = D * k`.
 
 **Superblocks.** The data frames are cut into superblocks of `Q`; the last may
-have fewer. Superblock `b` has `r = min(Q, N - bQ)` data frames and
-`e = min(D, r)` groups. Its frames follow each other in the video as:
+have fewer. Superblock `b` has `r = min(Q, N - bQ)` data frames and `e` groups, where
+
+* if the stream has no full superblock (`N < Q`): `c = ceil(r / k)` and
+  `e = min(D, r, c if c is odd else c + 1)`; one Reed-Solomon group that fits
+  in 255 frames already survives any `m` losses, so more groups than needed
+  only cost parity frames, and the number stays odd for the reason given under
+  Depth;
+* otherwise `e = min(D, r)`. A full superblock (`r = Q`) has `e = D`.
+
+Its frames follow each other in the video as:
 
 1. its `r` data frames, in file order (position `i = 0 .. r-1`, data frame `bQ + i`);
 2. its parity frames, for `t = 0 .. m-1`, for `g = 0 .. e-1`: parity frame
@@ -111,7 +119,7 @@ frames are the first `kh = ceil((H + 16) / P)` data frames of the stream
 16). A reader uses it only when data frame 0 is lost and cannot be rebuilt
 from its group, which happens when the start of the video was cut by more than
 `D * m` frames: without the age header nothing opens, with it every chunk
-that survived opens. It costs 9 frames (0.3 s). Frames of kind 2 are not
+that survived opens. It costs 9 frames times `hold` video frames: 0.3 s at `fast` and `balanced`, 0.9 s at `safe`. Frames of kind 2 are not
 counted in `T` and carry no sequence in the body order.
 
 **Final marker.** Every parity frame of the final superblock, and every frame of
@@ -119,6 +127,28 @@ the header copy, carries FINAL and `|S|`. A reader that has seen one of them
 knows `N`, `T` and where every frame is, and the last frame of the video is
 always one of them. A reader that has seen none (the end was cut off) knows nothing about the
 end and says so (7).
+
+**What a small video costs.** Seconds of video for a stream of that many
+bytes (`research/format2/vectors.json`, `seconds`; `k` = 223, `m` = 32, `D` =
+11, with the header copy, without the leader; format 1 as in FORMAT.md, one
+group per 223 data frames). A test in the writer's crate checks the same
+numbers from the layout code.
+
+| Setting | Format | 10 KB | 100 KB | 1 MB | 5 MB | 20 MB |
+|---|---|---|---|---|---|---|
+| fast | 1 | 1.1 s | 1.3 s | 3.6 s | 14.6 s | 57.3 s |
+| fast | 2 | 1.4 s | 1.6 s | 3.9 s | 16.0 s | 57.6 s |
+| balanced | 1 | 1.2 s | 2.1 s | 12.1 s | 57.4 s | 228.4 s |
+| balanced | 2 | 1.5 s | 2.4 s | 13.5 s | 57.7 s | 235.1 s |
+| safe | 1 | 3.5 s | 6.2 s | 36.4 s | 172.1 s | 685.1 s |
+| safe | 2 | 4.4 s | 7.1 s | 40.5 s | 173.0 s | 705.2 s |
+| max | 1 | 0.6 s | 0.7 s | 1.8 s | 7.3 s | 28.7 s |
+| max | 2 | 0.7 s | 0.8 s | 1.9 s | 8.0 s | 28.8 s |
+
+The difference is the header copy (9 frames times `hold`) and, from 2 to 4
+groups of one stream, one more group than format 1 needs when `c` is even. The
+rule before this one (`e = min(D, r)` for the last superblock) cost 9.1 s for
+100 KB at `fast`, 14.5 s for 1 MB and, at `safe`, 39.1 s and 66.1 s.
 
 **Why the data stays in file order.** Round-robin interleaving puts adjacent
 frames into different groups, which is what defeats bursts, and it does it
@@ -140,12 +170,28 @@ the volume that holds it, where `first` is the sequence of the volume's first
 body frame and `lead` the length of its leader, which is not stored: the
 reader decodes the first body frame it can find to learn `first` and where it
 lies, and decodes the last to learn `T`. Between these two anchors the
-sequence shown by video frame `i` is predicted linearly. Measured on
+sequence shown by video frame `i` is first estimated linearly. Measured on
 re-encodes of one 1 329-frame video (hold 1): after a change from 30 to 25
-fps the prediction is off by at most 2.2 frames (mean 1.0); after 30 to 15
-fps by at most 3.0 frames (mean 1.5); at the same frame rate by 0. So one
-more decode lands on the wanted frame, and the reader steps from there. (A
+fps the estimate is off by at most 2.2 frames (mean 1.0); after 30 to 15
+fps by at most 3.0 frames (mean 1.5); at the same frame rate by 0. (A
 change of frame rate also drops frames: see 7.)
+
+A straight line is wrong after a cut (a piece taken out of the middle leaves
+a jump in the sequence), with a variable frame rate, and after a removed
+leader. So the line is only the first guess. **The reader finds a frame by
+search:** it keeps the pairs (video frame, sequence) it has decoded, estimates
+the video frame for the wanted sequence by interpolation between the two
+nearest pairs on either side (or extrapolation from the nearest two), decodes
+there, and corrects by the sequence it reads: it takes the new pair and
+interpolates again. The number of decodes is bounded (16 per frame wanted);
+when the bound is reached, or the pairs are not increasing, the reader scans
+forward or backward frame by frame from the nearest known pair, and a scan is
+always correct, only slower. A sequence that is not in the video (a lost frame
+or a hole) is recognised when the neighbours on both sides are found and
+differ by more than one. Tested (`pellicula/tests`): a piece cut out of the
+middle, 30 to 25 fps, and a removed leader; in each the wanted frames are
+found and the output is byte-identical to the uncut video where nothing is
+lost.
 
 ### Depth
 
@@ -180,8 +226,12 @@ measurements (`research/format2/`; method in the README there):
   cut from the start: one hole of 102 frames; 7 s cut from the middle: one
   hole of 210 frames. Both are beyond a group at `D` = 1 (32 frames) and inside
   `D * m` for `D` of 7 or more (224).
-* **Cuts.** A hole of `B` consecutive frames is fully repaired when
-  `B <= D * m`: D=1 repairs 32 frames (1.1 s at 30 fps, hold 1), D=7 224
+* **Cuts.** Inside full superblocks, a hole of `B` consecutive frames is fully
+  repaired when `B <= D * m`; in the last superblock, which has `e` groups, when
+  `B <= e * m` (with `e` as in the layout above: a one-group stream repairs `m`
+  frames, a stream of three groups `3m`). Losses elsewhere in the same groups
+  (for example a re-encode that also drops frames) use up the same budget of
+  `m` per group, and what is left over is what a cut may take. With no other loss in full superblocks: D=1 repairs 32 frames (1.1 s at 30 fps, hold 1), D=7 224
   (7.5 s), D=11 352 (11.7 s); 35 s at hold 3 (`safe`). One more frame than
   that and nearly every frame in the hole is lost (D=7, 225 frames: 15 % of
   the hole's data frames; 300 frames: 96 to 98 %), because the hole is one burst.
@@ -199,10 +249,53 @@ Reader: one superblock, `D * (k + m) * P` bytes: 37.5 MB at the default
 superblock in order, repairs the groups that need it when the superblock is
 complete (all its parity frames have come), writes the data and releases the
 memory. Writer: it holds the parity accumulators of the open superblock,
-`D * m * P` = 4.7 MB; it never holds a whole superblock, because data frames
-are written as they are made. Neither needs to know the length in advance.
+`D * m * P` = 4.7 MB; data frames are written as they are made, so after the
+first superblock it never holds one. The first superblock is the exception: how many
+groups it has depends on whether the stream is shorter than `Q` (4), which the writer
+learns only at the end, so it keeps the data frames of the first superblock (at most
+`D * k * P`, 37.5 MB at the default, profile 4) until it has either `Q` frames and
+more to come, when it builds the accumulators for `D` groups from them and lets them
+go, or the end of the stream, when it computes the parity for the groups the rule
+gives. Neither needs to know the length in advance.
 (Format 1 held one group: 3.4 MB at the default; the extra memory is the price
 of the depth.)
+
+### Writer
+
+The record of a file stands before its data and says `stored` and whether the
+data is compressed, so the writer must know both before it writes the first
+byte of the file. It does not hold the file in memory. It decides, per file,
+by one of two ways: (a) compress once to count (the result is thrown away),
+then compress again while writing (LZ4 is fast next to encoding frames), or
+(b) for a large file, decide "raw" or "compressed" from a sample of its first
+mebibyte and, when the sample says compressed, use way (a). Whichever it uses,
+the bytes written must be exactly `stored` long. A file that changes between
+the first pass and the second (length or content: the second pass produces a
+different count, or reading ends early or late) ends the encode with a plain
+error naming the file ("changed while being stored"), and no output is
+published: the video is written under a temporary name in the destination
+folder and renamed only when complete, and deleted after any error or
+interruption it can observe.
+
+A source of unknown length (a pipe, standard input) is first copied to a
+temporary file in the destination folder, which is deleted after success and
+after any error; from then on it is a file of known length.
+
+Every limit of chapter 5 and 10 (entries, path bytes, extras, depth, sizes) is
+checked on the list of entries **before** the first frame is encoded, so that a
+refusal never comes after hours of work.
+
+**Final superblock.** The parity frames of the last superblock carry FINAL and
+`|S|`. When the last superblock is not full that is known when its data frames
+are made, but when it is full (`r = Q`) the writer can only flag its parity if
+it knows that no byte of `S` follows. It therefore writes the parity of a
+full superblock only after it has either seen one more byte of `S` (a next
+frame exists, no FINAL) or learned that `S` has ended (FINAL, with `|S|`). This
+needs no extra pass: age's own encryptor already holds one chunk back until it
+knows whether it is the last, so the writer keeps at most one chunk
+(65 552 bytes) in hand. When the end of `S` falls exactly on the end of a full
+superblock, `N = Q * j`, the superblock has `e = D` groups and the final
+frames are its parity frames.
 
 ## 5. Inside the encryption
 
@@ -214,17 +307,19 @@ nothing is stored in clear.
 ```
 container = head record* toc zeros trailer
 head      = "PLC2" 00 00 00 00 stream-id:8          16 bytes
-record    = 01 path                                 directory
-          | 02 flags path size:u64 stored:u64 data  file; data is `stored` bytes
+record    = 01 path extra                           directory
+          | 02 flags path extra size:u64 stored:u64 data      file; data is `stored` bytes
 path      = length:u16 utf-8
+extra     = length:u16 (type:u8 length:u16 value)*
 flags     = bit 0: data is one LZ4 frame holding `size` bytes; else raw (stored = size); bits 1-7 zero
 toc       = "PLT2" count:u32 entry*
-entry     = type flags path size:u64 stored:u64 offset:u64     (24 bytes after the path)
+entry     = type flags path extra size:u64 stored:u64 offset:u64     (24 bytes after the extra)
 trailer   = "PLE2" toc-offset:u64 toc-length:u32               the last 16 bytes
 ```
 
 An entry repeats a record: `type` and `flags` as in the record (directories:
-`flags` 0, `size` and `stored` 0) and `offset` is where the record starts
+`flags` 0, `size` and `stored` 0), `path` and `extra` byte for byte (a reader
+checks that they are equal and refuses the video otherwise), and `offset` is where the record starts
 (the type byte). Records follow the head without gaps, in the order of the
 entries; the first offset is 16, each next offset is the previous one plus the
 length of that record, and the end of the last record is `toc-offset`. The
@@ -237,10 +332,52 @@ only when it is shorter than the file. A reader reads the head, checks that the
 stream id equals the one in the frame headers, and reads no further than the
 table says.
 
+**Extras: file times and the executable bit.** A storage tool that forgets
+when a photo or a document was made loses data, and the format cannot be
+extended later without a new version, so every record and entry has an `extra`
+after its path: a `u16` length of what follows, then items
+`type:u8 length:u16 value`. Types stand in ascending order and none twice; the
+whole `extra` is at most 4 KiB. A reader skips an item of an unknown type from
+0 to 127 (it is a hint that a newer writer added) and refuses the video, with
+"made by a newer Pellicula", on an unknown type from 128 to 255 (a writer sets
+those when ignoring them would change what the file means). Defined:
+
+| Type | Meaning | Value |
+|---|---|---|
+| 1 | modification time | 8 bytes, `i64` seconds since 1970-01-01 UTC (negative before 1970) |
+| 2 | executable | empty (length 0), on files only |
+
+An item of a defined type with another length, a type 2 on a directory, types
+out of order or repeated, or an `extra` over 4 KiB make the container damaged.
+`--no-times` leaves type 1 out of everything the writer makes. On restore a
+reader sets the modification time (and the executable bit where the system has
+one) after the contents are written. A time that cannot be set (before the
+system's earliest time, after its latest, or a failure of the call) is clamped
+to the nearest the system takes; a time or bit that still cannot be set is
+skipped, and **a restore never fails because of a time or a bit**. Restore does
+not set the access or creation time, the owner or other permissions, which the
+format does not store.
+
 **Padding.** The whole container is padded as format 1 pads the LZ4 stream: to
 the next multiple of `2^(e-s)`, `e = floor(log2 L)`, `s = floor(log2 e)+1`,
 `L` the length with the trailer. At most 12 % is added. A reader MUST refuse
 nonzero padding.
+
+**The trailer never straddles two chunks.** A reader opens the last age chunk
+and takes the trailer from its last 16 bytes (6). That is only right if the
+last chunk holds at least 16 bytes of plaintext. The padding rule makes sure:
+for a container of length `L` the padded length is a multiple of `2^(e-s)`,
+`e = floor(log2 L)`, `s = floor(log2 e) + 1`. If `L` is at most 65 536 the
+container is one chunk and holds all of it. If `L` is more than 65 536 then
+`e` is at least 16, `s` at least 5, and the padded length is a multiple of
+`2^11` = 2 048 (a larger `e` gives a larger power); the last chunk then holds
+`L' mod 65 536`, or 65 536 when that is 0, bytes, which is a multiple of 2 048
+and so at least 2 048. A padded length that rounds up across a power of two is a
+multiple of 2 048 as well. Tested for every length from 1 to 2^26 in the writer
+and, because a reader must not rely on the writer, **a reader refuses a
+container whose last chunk is shorter than 16 bytes** as damaged (no conforming
+writer makes one). If it could happen, the rule would be to read two chunks;
+it cannot, so none is read.
 
 **Bound to the data.** The table is in the same age file as the data. Chunk
 `i` of an age file is sealed under a key derived from the file key and a
@@ -259,11 +396,19 @@ damaged beyond repair) walks the records from the head: each record starts
 where the previous one ended. It stops at the first record that cannot be read
 and reports every file that was complete up to there (7).
 
-**Limits** (all checked before allocating): `count` at most 500 000; the sum of
-path lengths at most 64 MiB; `toc-length` at most 80 MiB and equal to
-`4 + 4 + (sum of 28 + path length over the entries)`, with the zeros and
-trailer after it; `stored` at most the bytes left before the table; a file
-expands at most 255 times; nonzero reserved bytes are refused.
+**Limits** (all checked before allocating, and by the writer before it
+encodes): `count` at most 1 048 576; each `extra` at most 4 KiB; the path bytes
+plus the `extra` bytes (with their 2-byte lengths) of all entries together at
+most 128 MiB; `toc-length` equal to
+`4 + 4 + (sum of 30 + path length + extra bytes over the entries)` and so at
+most `8 + 30 * count + 128 MiB`, with the zeros and trailer after it; `stored`
+at most the bytes left before the table; a file expands at most 255 times;
+nonzero reserved bytes are refused. A reader reads the table **as a stream**,
+chunk by chunk, checking each entry against the limits and against the
+record of the previous entry, and never allocates by `count` or `toc-length`:
+memory is the entries it keeps (paths it needs for a list or a restore), and a
+hostile table that claims more than the limits allow is refused after the first
+entry that breaks one.
 
 ## 6. Reading one file
 
@@ -284,7 +429,7 @@ profile 4 and 20 or 21 at profile 8.
    chunk); any other FINAL frame will do, and the video's last `m * e + 9`
    frames hold them all.
 3. **Trailer.** The last chunk, opened as the final chunk, ends with the trailer:
-   `toc-offset`, `toc-length`. Opening it also proves the stream was not cut.
+   `toc-offset`, `toc-length`. Opening it also proves the stream was not cut. It holds at least 16 bytes of plaintext (5, trailer).
 4. **Table.** The chunks that hold `[toc-offset, toc-offset + toc-length)`.
 5. **File.** The chunks that hold the record. The record header must equal the
    entry; the data is LZ4-decoded if flagged.
@@ -295,7 +440,7 @@ profile 4 and 20 or 21 at profile 8.
 
 **The expected share** (`research/format2/frames_to_read.py`, from the layout
 above, not from a finished writer): a 1 MB file in the middle of a 1 GB payload
-holding 1 000 files (table 70 020 bytes), hybrid age header (1 700 bytes),
+holding 1 000 files (table 83 020 bytes, each entry with a modification time), hybrid age header (1 700 bytes),
 profile 4, `D` = 11:
 
 | What | Frames |
@@ -358,7 +503,7 @@ hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 
 | Damage | What is lost |
 |---|---|
-| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames) | nothing; 11.7 s at `fast`, 35 s at `safe` |
+| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, `e * m` in the last one; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
 | a hole of `T` seconds past that | the data of the hole: `T` x 351 KB at `fast` (10 s = 3.5 MB), `T` x 29 KB at `safe`; the age chunks (65 552 bytes, 5 or 6 frames, 0.2 s at `fast`) that touch it and so the files whose bytes lie there, all others open |
 | the start of the video cut by more than `D * m` frames | the data frames cut; the header copy (4) gives the key, every later chunk opens |
 | the end of the video cut | the final marker is gone and so is the table: the reader walks the records from the head and reports every file that was complete, and "the end of the video is missing from *h:mm:ss*" |
@@ -477,22 +622,27 @@ and never as a crash; the parser has a fuzz target and the limits are tested.
 | stream length (u40) | claim up to 1 TiB | never allocated; checked against `ceil(len / P)`, `T` and the sequences of the FINAL frames; the decoder stops at the end of the video with "the video ends before the data does" |
 | different stream ids / versions mixed in one file | dilute or splice | the first accepted body frame decides; the rest are foreign |
 | age header | very long header | at most 64 KiB; age's own limits for stanzas |
-| TOC `count`, path lengths, sizes, offsets | claim 2^32 entries, long paths, overlaps, offsets beyond the container | at most 500 000 entries, paths total at most 64 MiB, `toc-length` equal to the computed length, offsets contiguous and ending at `toc-offset`, `stored` at most the bytes left, a file expands at most 255 times, reserved bytes zero |
+| TOC `count`, path lengths, sizes, offsets | claim 2^32 entries, long paths, overlaps, offsets beyond the container | at most 1 048 576 entries, path bytes plus extras at most 128 MiB (read as a stream), `toc-length` equal to the computed length, each `extra` at most 4 KiB, record equal to entry, offsets contiguous and ending at `toc-offset`, `stored` at most the bytes left, a file expands at most 255 times, reserved bytes zero |
 | LZ4 frame | bomb | decoded size must equal `size`; stops at `size` bytes |
 | zero padding | hide data | must be zero |
 | the leader | show text through the program | never printed or interpreted, only compared with a hash |
-| frame content | forge a table | cannot: the table is inside the encrypted, authenticated age stream |
+| frame content | change a table or a record in a given video | cannot unnoticed: the table is inside the encrypted, authenticated age stream (a new video of their own, they can make, if they know the recipient's public key) |
 
-The table and records are inside the age stream, so someone without the key
-cannot forge, alter, truncate-and-pass-off, or reorder them; someone with a
-key is trusted as far as age's own model goes. An attacker who can write a
+The table and records are inside the age stream. What this gives: nobody can
+change, truncate, reorder or mix parts of a given video unnoticed (every chunk
+is authenticated and bound to its place and to the final chunk), and nobody
+without the key can read it. What it does not give: **Pellicula does not prove
+who made a video.** With a public-key recipient everybody who knows the public
+key can make a whole new video that opens; only a passphrase or a private
+recipient identity limits who can write. Someone with a key is trusted as far
+as age's own model goes. An attacker who can write a
 video cannot make the reader read outside the destination folder: the path
 rules of FORMAT.md (no `..`, no absolute paths, no device names, no reserved
 Windows names, no case-insensitive duplicates) apply to entries and to records.
 
 ## 11. Test vectors
 
-`research/format2/vectors.json` holds them; `research/format2/model.py`
+`research/format2/vectors.json` holds them (and the seconds table of chapter 4); `research/format2/model.py`
 (about 250 lines of Python) produces them and draws frames that the
 version 1 modem reads (checked for profiles 4, 8 and 16 with the real decoder).
 Some, so that the layout is checkable from here:
@@ -513,9 +663,16 @@ Some, so that the layout is checkable from here:
    `d6 d7 d8 d9 d10 p(1,g0,r0) p(1,g1,r0) p(1,g0,r1) p(1,g1,r1)`; group 0 of
    superblock 0 is `d0 d2 d4`, group 1 is `d1 d3 d5`; superblock 1 has 5 data
    frames and `e = 2` groups (`d6 d8 d10`, `d7 d9`).
-5. **Container**: a 640-byte plaintext with a directory, three files (one
-   empty) and the table at offset 441, length 152, trailer
-   `504c453200000000000001b900000098`.
+4b. **Odd depth, small streams** (`vectors.json`, `layout_d11`): `k` = 3, `m` = 2,
+   `D` = 11, so `Q` = 33. `N` = 10 (`N < Q`, `c` = 4): 5 groups, 20 frames;
+   `N` = 4 (`c` = 2): 3 groups, 10 frames; `N` = 33: 11 groups, 55 frames;
+   `N` = 34: 11 groups, then 1 group of 1 frame (3 frames), 58 in all;
+   `N` = 43 = `Q + D - 1`: 11 groups, then 10 groups, 85 frames;
+   `N` = 44: 11 and 11, 88 frames.
+5. **Container**: a 704-byte plaintext with a directory (with a time), three
+   files (one empty, one with a time, one with a negative time and the
+   executable bit) and the table at offset 485, length 196, trailer
+   `504c453200000000000001e5000000c4`.
 6. **age**: a passphrase file around that container, and one whose
    plaintext is two chunks (70 000-byte file): chunk offsets, nonce counters,
    the final-chunk flag and the plaintext hash, so that an independent
@@ -529,8 +686,7 @@ Python reader must decode them before the format is called final.
 
 No deduplication, no chaining (9). No second copy of the table (the records
 make it unneeded and a writer cannot patch the start; 5). No per-file keys or
-per-file passwords, no signatures, no file times or permissions beyond what
-format 1 stores. No compression other than LZ4. No audio, subtitles or
+per-file passwords, no signatures, no permissions, owner, access or creation times beyond the modification time and the executable bit of 5. No compression other than LZ4. No audio, subtitles or
 chapters. No variable frame payload and no new profile. No streaming of the
 table to the front. No promise to survive a re-encode below the cliff, or a
 change of frame rate at hold 1 (7). The prototype of a reader and writer, and

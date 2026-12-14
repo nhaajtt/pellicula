@@ -50,6 +50,15 @@ def header(profile, stream_id, seq, k, m, depth, flags, hold, volume, stream_len
 P = {4: 13376, 8: 3341, 16: 665}
 def data_frames(stream_len, payload): return max(1, -(-stream_len // payload))
 
+def groups_in(r, n_data, k, depth):
+    """Number of groups e of a superblock with r data frames (FORMAT-2.md 4). A stream with no full
+    superblock (N < Q) uses the fewest odd number of groups that fit: c = ceil(r/k), one group per
+    255 frames is already enough for any m losses."""
+    if n_data < depth * k:
+        c = -(-r // k)
+        return min(depth, r, c if c % 2 else c + 1)
+    return min(depth, r)
+
 def frame_table(n_data, k, m, depth):
     """List over body frames in order: ('d', n) data frame n, or ('p', b, g, t) parity row t of group g
     in superblock b. Data frame n is bytes [n*P, (n+1)*P) of the stream."""
@@ -57,7 +66,7 @@ def frame_table(n_data, k, m, depth):
     while n < n_data:
         r = min(q, n_data - n)                       # data frames in this superblock
         out += [('d', n + i) for i in range(r)]
-        df = min(depth, r)                            # groups that have data
+        df = groups_in(r, n_data, k, depth)          # groups that have data
         out += [('p', b, g, t) for t in range(m) for g in range(df)]
         n += r; b += 1
     return out
@@ -67,7 +76,7 @@ def locate(n, k, m, depth, n_data):
     q = depth * k
     b, i = divmod(n, q)
     r = min(q, n_data - b * q)
-    df = min(depth, r)
+    df = groups_in(r, n_data, k, depth)
     seq = b * (q + depth * m) + i                    # earlier superblocks are full
     return b, i, i % df, i // df, seq
 
@@ -75,7 +84,7 @@ def superblock_starts(n_data, k, m, depth):
     q, starts, seq, n = depth * k, [], 0, 0
     while n < n_data:
         r = min(q, n_data - n); starts.append((seq, n, r))
-        seq += r + m * min(depth, r); n += r
+        seq += r + m * groups_in(r, n_data, k, depth); n += r
     return starts, seq                                # seq now = total body frames
 
 # ---------- container inside the encryption ----------
@@ -87,26 +96,35 @@ def padme_len(L):
     return ((L + (1 << z) - 1) >> z) << z
 # FORMAT.md: e = floor(log2 L), s = floor(log2 e) + 1, round up to a multiple of 2^(e - s)
 
+def extra_bytes(mtime=None, exe=False):
+    """extra = length:u16 (type:u8 length:u16 value)*, types ascending (FORMAT-2.md 5)."""
+    items = b""
+    if mtime is not None: items += bytes([1]) + struct.pack(">Hq", 8, mtime)
+    if exe: items += bytes([2]) + struct.pack(">H", 0)
+    return struct.pack(">H", len(items)) + items
+
 def container(stream_id, entries, pad=True):
-    """entries: list of ('dir', path) or ('file', path, content, compress_bool). Returns (plaintext, toc_offset, toc_len)."""
+    """entries: ('dir', path[, mtime]) or ('file', path, content, compress_bool[, mtime[, exe]]). Returns (plaintext, toc_offset, toc_len)."""
     import lz4.frame
     out = bytearray(b"PLC2" + bytes(4) + stream_id)
     toc = []
     for e in entries:
         path = e[1].encode()
         if e[0] == 'dir':
-            toc.append((1, 0, path, 0, 0, len(out)))
-            out += bytes([1]) + struct.pack(">H", len(path)) + path
+            ex = extra_bytes(e[2] if len(e) > 2 else None)
+            toc.append((1, 0, path, ex, 0, 0, len(out)))
+            out += bytes([1]) + struct.pack(">H", len(path)) + path + ex
         else:
             content, packed = e[2], False
             if e[3]:
                 z = lz4.frame.compress(content, block_linked=False, content_checksum=False)
                 if len(z) < len(content): content, packed = z, True
-            toc.append((2, 1 if packed else 0, path, len(e[2]), len(content), len(out)))
-            out += bytes([2, 1 if packed else 0]) + struct.pack(">H", len(path)) + path + struct.pack(">QQ", len(e[2]), len(content)) + content
+            ex = extra_bytes(e[4] if len(e) > 4 else None, e[5] if len(e) > 5 else False)
+            toc.append((2, 1 if packed else 0, path, ex, len(e[2]), len(content), len(out)))
+            out += bytes([2, 1 if packed else 0]) + struct.pack(">H", len(path)) + path + ex + struct.pack(">QQ", len(e[2]), len(content)) + content
     tocb = bytearray(b"PLT2" + struct.pack(">I", len(toc)))
-    for typ, flags, path, size, stored, off in toc:
-        tocb += bytes([typ, flags]) + struct.pack(">H", len(path)) + path + struct.pack(">QQQ", size, stored, off)
+    for typ, flags, path, ex, size, stored, off in toc:
+        tocb += bytes([typ, flags]) + struct.pack(">H", len(path)) + path + ex + struct.pack(">QQQ", size, stored, off)
     toc_offset = len(out)
     out += tocb
     total = len(out) + 16
@@ -191,3 +209,34 @@ def chunk_open(key, i, ct, last):
 def plain_len(stream_len, payload_start):
     n, rem = divmod(stream_len - payload_start, CHUNK + TAG)
     return n * CHUNK + (rem - TAG if rem else 0)
+
+# ---------- cost of a small stream (FORMAT-2.md 4) ----------
+SETTINGS = {"fast": (4, 1, 30), "balanced": (8, 1, 30), "safe": (8, 3, 30), "max": (4, 1, 60)}   # profile, hold, fps
+
+def frames_format1(stream_len, payload, k, m):
+    n = data_frames(stream_len, payload)
+    return n + m * -(-n // k)
+
+def frames_format2(stream_len, payload, k, m, depth, header_copy=True):
+    """Body frames T plus the header copy (kh + 8), without the leader."""
+    n = data_frames(stream_len, payload)
+    _, total = superblock_starts(n, k, m, depth)
+    kh = -(-(1700 + 16) // payload)
+    return total + ((kh + 8) if header_copy else 0)
+
+def seconds_table(k=223, m=32, depth=11, sizes=(10_000, 100_000, 1_000_000, 5_000_000, 20_000_000)):
+    rows = []
+    for name, (prof, hold, fps) in SETTINGS.items():
+        for sz in sizes:
+            p = P[prof]
+            f1 = frames_format1(sz, p, k, m) * hold / fps
+            f2 = frames_format2(sz, p, k, m, depth) * hold / fps
+            old = frames_format2(sz, p, k, m, depth) if False else None
+            rows.append((name, sz, round(f1, 1), round(f2, 1)))
+    return rows
+
+def padded_ok(L):
+    """FORMAT-2.md 5: with the padding rule, the last 16 bytes of the container lie in the last age chunk."""
+    t = padme_len(L)
+    last = t % CHUNK or CHUNK
+    return t <= CHUNK or last >= 16

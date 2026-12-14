@@ -18,6 +18,8 @@ Every command in the demo is really run by [the script that renders it](docs/dem
   rebuild lost ones after a host re-encodes or rescales the video.
 - **All or nothing.** A video that was modified, cut short or made for
   another key fails with an error and writes nothing.
+  Pellicula does not prove who made a video: with a public-key recipient,
+  everybody who knows the public key can make a new video that opens.
 
 ## Install
 
