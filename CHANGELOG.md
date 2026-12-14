@@ -34,6 +34,13 @@
 - `fetch` asks for any stream but AV1 first.
 - README: uploading may go against a host's terms, `fetch` automates
   downloading, and one copy on one host is not a backup.
+- yt-dlp, and the Deno it starts, run confined: on Windows in an
+  AppContainer, on Linux with Landlock, on macOS with `sandbox-exec`. They
+  may use the network, write only in a folder made for the download, and
+  read the system and Deno's folder, not the user's other files. The video
+  is moved into place when it is complete and the folder removed.
+- Fuzz target for the padded stream, and a speed budget test (CI runs it in
+  release).
 - The installer commands now download the installer from the release, not
   from the main branch, and the release lists it in SHA256SUMS.
 

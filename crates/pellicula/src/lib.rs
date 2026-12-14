@@ -21,4 +21,13 @@ mod probe;
 pub mod sandbox;
 mod source;
 
+/// Reads `data` as the padded stream a video holds, to its end or its first
+/// error. Only for the fuzz targets: it must neither panic nor use memory out
+/// of proportion to `data`.
+#[doc(hidden)]
+pub fn fuzz_unpadded(data: &[u8]) {
+    let mut sink = std::io::sink();
+    let _ = std::io::copy(&mut padding::Unpadded::new(data), &mut sink);
+}
+
 pub use meter::{Cancelled, Meter, is_cancelled};

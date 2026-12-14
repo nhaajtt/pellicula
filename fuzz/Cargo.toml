@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+pellicula = { path = "../crates/pellicula" }
 pellicula-archive = { path = "../crates/pellicula-archive" }
 pellicula-codec = { path = "../crates/pellicula-codec" }
 pellicula-fec = { path = "../crates/pellicula-fec" }
@@ -45,6 +46,13 @@ bench = false
 [[bin]]
 name = "stream"
 path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "unpadded"
+path = "fuzz_targets/unpadded.rs"
 test = false
 doc = false
 bench = false
