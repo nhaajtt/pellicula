@@ -1,0 +1,9 @@
+[package]
+name = "lossmap"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+pellicula-format = { path = "../../../crates/pellicula-format" }
+[workspace]
+[profile.release]
+opt-level = 3
