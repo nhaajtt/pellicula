@@ -15,13 +15,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use pellicula_archive::container2::{self, Entry, Index};
 use pellicula_codec::{
-    Anchor, DecodeStats, FRAME_LEN, Layout, Reader2, Salvage2, SeekSource, StreamInfo, VideoAt,
-    VideoSource as FrameSource, frame_version, probe_head, probe_tail,
+    Anchor, COPY_PARITY, DecodeStats, FRAME_LEN, Layout, Reader2, Salvage2, SeekSource, StreamInfo,
+    VideoAt, VideoSource as FrameSource, frame_version, probe_head, probe_tail,
 };
 
 use crate::ffmpeg::VideoReader;
 use crate::meter::Meter;
-use crate::ops::{Health, Recovered, explain, into_place, open_stream, open_stream_seekable};
+use crate::ops::{
+    Health, LossReport, Recovered, explain, into_place, open_stream, open_stream_seekable,
+};
 use crate::probe;
 
 /// How many video frames to look at before giving up on finding a header.
@@ -541,4 +543,209 @@ fn salvage(walk: &Walk<'_>, meter: &Meter, visit: impl FnMut(&str, Option<u64>))
         let _ = write!(said, ". The whole files are in {}", output.display());
     }
     Ok(said)
+}
+
+/// Where the age header ends: the start of the first encrypted chunk (header, then a 16-byte nonce).
+fn age_payload_start(prefix: &[u8]) -> Option<u64> {
+    let mac = prefix.windows(5).position(|w| w == b"\n--- ")?;
+    let end = prefix[mac + 1..].iter().position(|&b| b == b'\n')?;
+    u64::try_from(mac + 1 + end + 1 + 16).ok()
+}
+
+/// Bytes of plaintext in an age chunk, and bytes of ciphertext.
+const CHUNK: u64 = 65_536;
+const CHUNK_CIPHER: u64 = CHUNK + 16;
+
+/// The files whose records lie in plaintext chunks that touch the lost stream bytes.
+fn files_hit(
+    entries: &[Entry],
+    payload_start: u64,
+    stream_len: u64,
+    payload: u64,
+    unrecoverable: &[u64],
+) -> Vec<String> {
+    let mut hit = vec![false; entries.len()];
+    for &frame in unrecoverable {
+        let from = frame.saturating_mul(payload);
+        let to = from.saturating_add(payload).min(stream_len);
+        if to <= from {
+            continue;
+        }
+        let first = from.saturating_sub(payload_start) / CHUNK_CIPHER * CHUNK;
+        let last = (to - 1).saturating_sub(payload_start) / CHUNK_CIPHER * CHUNK + CHUNK;
+        for (e, mark) in entries.iter().zip(&mut hit) {
+            if !e.dir && e.offset < last && e.end() > first {
+                *mark = true;
+            }
+        }
+    }
+    entries.iter().zip(hit).filter(|&(_, h)| h).map(|(e, _)| e.path.clone()).collect()
+}
+
+#[allow(clippy::too_many_lines)]
+/// Read every frame of a format 2 video and say which are gone, as times in the video and,
+/// when a key is given, which files lie in the data that cannot be rebuilt.
+pub(crate) fn verify_map(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    identities: &[Box<dyn age::Identity>],
+    meter: &Meter,
+) -> Result<(Health, LossReport)> {
+    let input = one_video(inputs)?;
+    let (info, _) = probe(ffmpeg, input, meter)?;
+    let plan = info.plan().context("impossible group shape")?;
+    let total = plan.total_frames();
+    ensure!(total <= 1 << 25, "the video holds more frames than the map can follow");
+    let size = usize::try_from(total).context("too many frames")?;
+    let mut good = vec![false; size];
+    let mut seen_at = vec![u64::MAX; size];
+    let payload = info.layout.payload_len();
+    let mut scan = FrameSource::new(
+        Frames { video: Some(VideoReader::open(ffmpeg, input)?), meter: Some(meter) },
+        info.clone(),
+    );
+    while let Some((seq, body, at)) = scan.next_body_at()? {
+        if let Some(slot) = usize::try_from(seq).ok().filter(|&i| i < size) {
+            good[slot] = body.is_some_and(|b| b.len() == payload);
+            seen_at[slot] = at;
+        }
+    }
+    let copy_data = info
+        .copy
+        .len()
+        .checked_sub(usize::from(COPY_PARITY))
+        .filter(|&kh| info.copy.iter().filter(|f| f.is_some()).count() >= kh);
+    let copy_covers = copy_data.map_or(0, |kh| u64::try_from(kh).unwrap_or(0));
+    let map = pellicula_codec::loss_map(
+        &plan,
+        |seq| usize::try_from(seq).ok().and_then(|i| good.get(i)).copied().unwrap_or(false),
+        copy_covers,
+    );
+    let fps = probe::timing(ffmpeg, input).map_or(30.0, |(_, fps)| fps);
+    let lost = u64::try_from(map.lost.len()).unwrap_or(u64::MAX);
+    let beyond = u64::try_from(map.unrecoverable.len()).unwrap_or(u64::MAX);
+    let mut text = String::new();
+    {
+        use std::fmt::Write as _;
+        #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+        let share = lost as f64 * 100.0 / map.body_frames.max(1) as f64;
+        let _ =
+            writeln!(text, "lost frames {lost} of {} body frames ({share:.2} %)", map.body_frames);
+        // where a lost frame sat in the video: from the frames around it
+        let at_of = |seq: u64| -> f64 {
+            let index = |s: u64| usize::try_from(s).ok().and_then(|i| seen_at.get(i)).copied();
+            let before = (0..seq).rev().find(|&s| index(s).is_some_and(|a| a != u64::MAX));
+            let after = (seq + 1..total).find(|&s| index(s).is_some_and(|a| a != u64::MAX));
+            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+            let frame = match (before, after) {
+                (Some(b), Some(a)) => {
+                    let (ab, aa) = (index(b).unwrap_or(0) as f64, index(a).unwrap_or(0) as f64);
+                    ab + (seq - b) as f64 * (aa - ab) / (a - b) as f64
+                }
+                (Some(b), None) => {
+                    index(b).unwrap_or(0) as f64 + (seq - b) as f64 * f64::from(info.hold)
+                }
+                (None, Some(a)) => (index(a).unwrap_or(0) as f64
+                    - (a - seq) as f64 * f64::from(info.hold))
+                .max(0.0),
+                (None, None) => 0.0,
+            };
+            frame / fps
+        };
+        let mut runs: Vec<(u64, u64)> = Vec::new();
+        for &seq in &map.lost {
+            match runs.last_mut() {
+                Some(run) if run.1 + 1 == seq => run.1 = seq,
+                _ => runs.push((seq, seq)),
+            }
+        }
+        let gone: std::collections::HashSet<u64> = map
+            .unrecoverable
+            .iter()
+            .filter_map(|&n| plan.locate_data(n).map(|(_, _, _, seq)| seq))
+            .collect();
+        for &(first, last) in runs.iter().take(40) {
+            let count = last - first + 1;
+            let hard = (first..=last).filter(|s| gone.contains(s)).count();
+            let verdict = if hard == 0 {
+                "rebuilt from the other frames of their groups".to_owned()
+            } else {
+                format!("{hard} data frames cannot be rebuilt")
+            };
+            let (from, to) = (at_of(first), at_of(last) + f64::from(info.hold) / fps);
+            let when = if to - from < 1.0 / fps {
+                // frames missing from the video itself (a cut) take no time in it
+                format!("at {}", clock(from))
+            } else {
+                format!("{} to {}", clock(from), clock(to))
+            };
+            let _ = writeln!(text, "  {when}  {count} frames  {verdict}");
+        }
+        if runs.len() > 40 {
+            let _ = writeln!(text, "  and {} more places", runs.len() - 40);
+        }
+        if beyond == 0 {
+            let _ = writeln!(text, "everything that is gone can be rebuilt");
+        } else {
+            let first = map.unrecoverable.first().copied().unwrap_or(0);
+            let final_frame = map.unrecoverable.last().copied().unwrap_or(0);
+            let p = u64::try_from(payload).unwrap_or(1);
+            let _ = writeln!(
+                text,
+                "{beyond} data frames cannot be rebuilt: bytes {} to {} of the encrypted stream",
+                first * p,
+                ((final_frame + 1) * p).min(info.stream_len)
+            );
+        }
+    }
+    if beyond > 0 && !identities.is_empty() {
+        use std::fmt::Write as _;
+        let said = match open_table(ffmpeg, input, identities, meter) {
+            Ok((_, _, _, entries)) => {
+                let start = seek_reader(ffmpeg, input, meter).ok().and_then(|(_, mut r)| {
+                    let mut head =
+                        vec![0u8; 4096usize.min(usize::try_from(info.stream_len).unwrap_or(4096))];
+                    r.read_exact(&mut head).ok()?;
+                    age_payload_start(&head)
+                });
+                match start {
+                    Some(start) => {
+                        let hit = files_hit(
+                            &entries,
+                            start,
+                            info.stream_len,
+                            u64::try_from(payload).unwrap_or(1),
+                            &map.unrecoverable,
+                        );
+                        if hit.is_empty() {
+                            "files hit: none (the lost data lies in padding or the table)"
+                                .to_owned()
+                        } else {
+                            format!("files hit ({}):\n  {}", hit.len(), hit.join("\n  "))
+                        }
+                    }
+                    None => {
+                        "files hit: not known (the start of the stream cannot be read)".to_owned()
+                    }
+                }
+            }
+            Err(failure) => {
+                format!("files hit: not known (the table cannot be read: {})", failure.into_error())
+            }
+        };
+        let _ = writeln!(text, "{said}");
+    }
+    let rebuilt = lost.saturating_sub(beyond);
+    let stats = DecodeStats {
+        cell: info.layout.profile(),
+        group_data: info.k,
+        group_parity: info.m,
+        video_frames: meter.done(),
+        good_frames: map.body_frames.saturating_sub(lost),
+        rebuilt_frames: rebuilt,
+        bad_frames: beyond,
+        worst_group_missing: u32::try_from(map.worst_group_missing).unwrap_or(u32::MAX),
+        ..DecodeStats::default()
+    };
+    Ok((Health { bytes: info.stream_len, stats }, LossReport { text, beyond_repair: beyond }))
 }

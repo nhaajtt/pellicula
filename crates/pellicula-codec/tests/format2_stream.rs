@@ -340,3 +340,41 @@ fn a_stream_with_its_end_cut_gives_its_start_and_rebuilds_full_superblocks() {
     let (out, _) = salvage(v);
     assert_eq!(out, bytes[..payload]);
 }
+
+#[test]
+fn the_loss_map_names_lost_frames_and_the_data_no_group_can_rebuild() {
+    use pellicula_format::layout2::Plan;
+    // k = 3, m = 2, D = 3: superblocks of 9 data and 6 parity frames; 20 data frames in all
+    let plan = Plan::new(3, 2, 3, 20).unwrap();
+    let all = |_: u64| true;
+    let clean = pellicula_codec::loss_map(&plan, all, 0);
+    assert_eq!(
+        (clean.body_frames, clean.lost.len(), clean.unrecoverable.len()),
+        (plan.total_frames(), 0, 0)
+    );
+    // two frames of one group lost: all rebuildable; seqs 0 and 3 are data frames 0 and 3 (group 0)
+    let two = pellicula_codec::loss_map(&plan, |s| s != 0 && s != 3, 0);
+    assert_eq!(
+        (two.lost.clone(), two.unrecoverable.len(), two.worst_group_missing),
+        (vec![0, 3], 0, 2)
+    );
+    // three in one group: its lost data frames cannot come back
+    let three = pellicula_codec::loss_map(&plan, |s| ![0, 3, 6].contains(&s), 0);
+    assert_eq!((three.unrecoverable.clone(), three.worst_group_missing), (vec![0, 3, 6], 3));
+    // the header copy supplies the first data frames
+    let rescued = pellicula_codec::loss_map(&plan, |s| ![0, 3, 6].contains(&s), 1);
+    assert_eq!(rescued.unrecoverable, vec![3, 6]);
+    // a lost parity frame costs no data while the group has enough left: data 0 and parity seq 9
+    let parity = pellicula_codec::loss_map(&plan, |s| ![0, 9].contains(&s), 0);
+    assert_eq!(parity.unrecoverable, Vec::<u64>::new());
+    // a hole of D * m = 6 frames in a row loses nothing in full superblocks (the first 30 frames),
+    // and e * m = 4 in the last, which has 2 groups
+    for start in 0..plan.total_frames() - 3 {
+        if start == 29 {
+            continue; // 5 frames land in the last superblock, which rebuilds 4 in a row
+        }
+        let width = if start >= 30 { 4 } else { 6 };
+        let hole = pellicula_codec::loss_map(&plan, |s| s < start || s >= start + width, 0);
+        assert!(hole.unrecoverable.is_empty(), "hole at {start}: {:?}", hole.unrecoverable);
+    }
+}

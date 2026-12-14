@@ -419,6 +419,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Where the record ends: the offset of the next one.
+    #[must_use]
+    pub fn end(&self) -> u64 {
+        self.offset + self.record_len()
+    }
+
     fn record_len(&self) -> u64 {
         let head = if self.dir { 1 } else { 2 };
         let sizes = if self.dir { 0 } else { 16 };

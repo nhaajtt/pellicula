@@ -546,11 +546,23 @@ hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 | a re-encode below the cliff | everything; the cliff is steep (24.5 % lost at 15 Mbit/s, 0 % at 21 Mbit/s on 720p) |
 | a change of frame rate at hold 1 | 16.6 % of the frames at 30 to 25 fps, 49.8 % at 30 to 15: past the 12.5 % limit, the file is lost. At hold 3 (`safe`) each frame is shown three times and the same change keeps every frame (not measured at hold 3 here) |
 
-`verify --map` (to be built) prints, for each run of lost frames, the frame
-numbers, the time in the video as `h:mm:ss.s` (from the frame number as in 4,
-Time) and, when the table can be read, the paths of the files in the lost
-chunks. Everything it reports about files comes from the table and the records,
-never from the damaged video.
+`verify --map` reads every frame of the video once, in order, and prints a
+line for each run of lost frames (at most 40, then a count): the time as
+`h:mm:ss`, the number of frames, and whether the run was rebuilt from the other
+frames of its groups or holds data frames that no group can give back. The
+time of a lost frame is taken from the video frames where its neighbours in
+the sequence were seen (not from the straight line of 4, which a cut breaks),
+so it stands where the hole is in the video that was read, whatever
+happened to the frame rate. When data frames cannot be rebuilt it says which
+bytes of the age file they held and, if a key is given, which files have a
+record in an age chunk that those bytes touch ("files hit"); the first
+data frames count as rebuilt when the header copy can supply them. What it
+says about files comes from the table and the records, which it reads through
+the repaired stream, never from the damaged frames, and if the table itself
+is in the lost part it says that it cannot name the files. Exit status 1 when
+anything cannot be rebuilt. Tested: the files `decode --only` refuses on a
+video with a hole beyond repair are exactly the files the map names, and
+every other file comes back byte for byte.
 
 ## 8. Leader
 
@@ -725,5 +737,4 @@ make it unneeded and a writer cannot patch the start; 5). No per-file keys or
 per-file passwords, no signatures, no permissions, owner, access or creation times beyond the modification time and the executable bit of 5. No compression other than LZ4. No audio, subtitles or
 chapters. No variable frame payload and no new profile. No streaming of the
 table to the front. No promise to survive a re-encode below the cliff, or a
-change of frame rate at hold 1 (7). The prototype of a reader and writer, and
-the `verify --map` command, are not part of this document.
+change of frame rate at hold 1 (7). The prototype of a reader and writer is not part of this document.

@@ -181,6 +181,12 @@ enum Command {
         /// Video to check, or all volumes of one in order.
         #[arg(required = true, value_name = "VIDEO")]
         inputs: Vec<PathBuf>,
+        /// Show where frames are lost, as times in the video, and with a key
+        /// (`-i`, `-p` or `-P`) the files they hit. Format 2 videos only.
+        #[arg(long)]
+        map: bool,
+        #[command(flatten)]
+        open: OpenArgs,
     },
     /// Check that everything needed is installed and works.
     #[command(after_help = help::DOCTOR)]
@@ -427,8 +433,8 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
                 found.listed_frames.map_or(String::new(), |n| format!("; read {n} video frames"));
             writeln!(out, "{} files, {} bytes{read}", found.files, found.bytes)?;
         }
-        Command::Verify { inputs } => {
-            show_health(&mut out, &ops::verify(ffmpeg, &inputs, &meter)?)?;
+        Command::Verify { inputs, map, open } => {
+            verify(&mut out, ffmpeg, &inputs, map.then_some(&open), &meter)?;
         }
         Command::Wizard { yt_dlp } => {
             drop(out);
@@ -436,6 +442,28 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Check a video; with `map`, also say where frames are lost.
+fn verify(
+    out: &mut impl Write,
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    map: Option<&OpenArgs>,
+    meter: &Meter,
+) -> Result<()> {
+    let Some(open) = map else {
+        return show_health(out, &ops::verify(ffmpeg, inputs, meter)?);
+    };
+    let identities = if open.given() { open.identities()? } else { Vec::new() };
+    let (health, report) = ops::verify_map(ffmpeg, inputs, &identities, meter)?;
+    write!(out, "{}", report.text)?;
+    ensure!(
+        report.beyond_repair == 0,
+        "{} data frames cannot be rebuilt: the video does not decode completely",
+        report.beyond_repair
+    );
+    show_health(out, &health)
 }
 
 /// Extract the stored files, within the limit given or the free space.

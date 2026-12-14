@@ -648,6 +648,35 @@ impl Health {
     }
 }
 
+/// The lost frames of a video, as `verify --map` shows them.
+#[derive(Clone, Debug)]
+pub struct LossReport {
+    /// The map, in words.
+    pub text: String,
+    /// Data frames that cannot be rebuilt: the video does not decode completely.
+    pub beyond_repair: u64,
+}
+
+/// As [`verify`], and a map of the lost frames as times in the video; with a key, the
+/// files that lie in data that cannot be rebuilt. Format 2 videos only.
+///
+/// # Errors
+///
+/// When the video is in format 1, cannot be read, or the meter is cancelled.
+pub fn verify_map(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    identities: &[Box<dyn age::Identity>],
+    meter: &Meter,
+) -> Result<(Health, LossReport)> {
+    let first = inputs.first().context("no video given")?;
+    match crate::f2::detect(ffmpeg, first, meter)? {
+        Some(2) => crate::f2::verify_map(ffmpeg, inputs, identities, meter),
+        Some(1) | None => bail!("--map works on videos in format 2"),
+        Some(other) => Err(newer(other)),
+    }
+}
+
 /// Check that `inputs` decode completely, without a key.
 ///
 /// # Errors

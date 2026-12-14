@@ -501,3 +501,92 @@ fn a_video_with_its_end_cut_off_gives_every_whole_file_and_says_what_is_missing(
     assert_eq!(slow, before, "a change of frame rate changed what a cut video gives");
     assert!(started.elapsed() < Duration::from_secs(600));
 }
+
+fn cut_out(dir: &Path, from: &str, to: &str, name: &str) {
+    ffmpeg(
+        &[
+            "-i",
+            "a.mp4",
+            "-vf",
+            &format!("select='not(between(t,{from},{to}))',setpts=N/FRAME_RATE/TB"),
+            "-c:v",
+            "libx264",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            name,
+        ],
+        dir,
+    );
+}
+
+#[test]
+fn the_map_names_where_frames_are_lost_and_which_files_they_hit() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-map");
+    let names = encode_set(&s.0);
+    let clean = ok(&["verify", "a.mp4", "--map"], &s.0);
+    assert!(
+        clean.contains("lost frames 0 of")
+            && clean.contains("everything that is gone can be rebuilt"),
+        "{clean}"
+    );
+    // 1.5 s out of the middle: 15 frames of the stream, inside D * m = 18, so all rebuilt
+    cut_out(&s.0, "18", "19.5", "small-hole.mp4");
+    let small = pellicula(&["verify", "small-hole.mp4", "--map", "-P", "pw.txt"], &s.0);
+    let shown = String::from_utf8_lossy(&small.stdout).into_owned();
+    assert!(
+        shown.contains("rebuilt from the other frames") && !shown.contains("cannot be rebuilt"),
+        "{shown}"
+    );
+    // 4.5 s out: 45 frames of the stream, more than the groups can give back
+    cut_out(&s.0, "18", "22.5", "big-hole.mp4");
+    let out = pellicula(&["verify", "big-hole.mp4", "--map"], &s.0);
+    assert_eq!(out.status.code(), Some(1));
+    let shown = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(shown.contains("data frames cannot be rebuilt"), "{shown}");
+    let line = shown.lines().find(|l| l.contains(" frames  ") && l.contains("0:00:")).unwrap();
+    let seconds: u32 = line.trim().split("0:00:").nth(1).unwrap()[..2].parse().unwrap();
+    assert!((16..=20).contains(&seconds), "the hole is at 18 s, the map says {line}");
+    assert!(!shown.contains("files hit"), "no key, no file names: {shown}");
+    // with the key: the files whose bytes lie there
+    let keyed = pellicula(&["verify", "big-hole.mp4", "--map", "-P", "pw.txt"], &s.0);
+    let shown = String::from_utf8_lossy(&keyed.stdout).into_owned();
+    let mut hit: Vec<String> = shown
+        .split("files hit")
+        .nth(1)
+        .unwrap_or("")
+        .lines()
+        .filter(|l| l.trim().starts_with("album/"))
+        .map(|l| l.trim().trim_start_matches("album/").to_owned())
+        .collect();
+    hit.sort();
+    assert!(!hit.is_empty() && hit.len() < names.len(), "{shown}");
+    // the full decode refuses and leaves nothing; `--only` gives, for every file, either
+    // exactly the file or nothing: and what it refuses is what the map said
+    let all = pellicula(&["decode", "big-hole.mp4", "all", "-P", "pw.txt"], &s.0);
+    assert_eq!(all.status.code(), Some(1));
+    assert!(!s.0.join("all").exists());
+    let originals = read_all(&s.0.join("album"));
+    let mut refused = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let out = format!("loss-{i}");
+        let got = pellicula(
+            &["decode", "big-hole.mp4", &out, "-P", "pw.txt", "--only", &format!("album/{name}")],
+            &s.0,
+        );
+        if got.status.success() {
+            let files = read_all(&s.0.join(&out));
+            let want: Vec<_> = originals.iter().filter(|(p, _)| p == name).collect();
+            assert!(files.len() == 1 && files[0].1 == want[0].1, "{name} came back different");
+        } else {
+            assert!(!s.0.join(&out).exists(), "{name} refused but something was left");
+            refused.push(name.clone());
+        }
+    }
+    refused.sort();
+    assert_eq!(refused, hit, "the files `--only` refuses and the files the map names differ");
+}

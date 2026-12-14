@@ -19,6 +19,11 @@
   the video the data can still be read, which file the data stops in (it is
   not written) and that what follows cannot be named. The exit status is 1,
   because the result is not complete.
+- Format 2: `verify --map VIDEO` says where frames are lost, as times in the
+  video, and whether each hole was rebuilt from the other frames or cannot be;
+  with a key (`-i`, `-p`, `-P`) it also names the files whose data lies in
+  the part that cannot be rebuilt. `decode --only` refuses exactly those files
+  and gives every other one exactly.
 - Tests: a new test gives `verify` and `decode` hundreds of damaged, truncated
   and hostile versions of a real video (flipped bytes, zeroed ranges, huge box
   sizes, cut ends, inserted and swapped pieces) and requires an exit within a

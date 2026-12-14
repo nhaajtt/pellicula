@@ -70,6 +70,11 @@ impl SealArgs {
 }
 
 impl OpenArgs {
+    /// Whether a key or passphrase was asked for on the command line.
+    pub(crate) fn given(&self) -> bool {
+        !self.identity.is_empty() || self.passphrase || self.passphrase_file.is_some()
+    }
+
     pub(crate) fn identities(&self) -> Result<Vec<Box<dyn Identity>>> {
         if !self.identity.is_empty() {
             let ask = &mut |path: &std::path::Path| {

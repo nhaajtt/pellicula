@@ -8,6 +8,7 @@
 //! Nothing here touches video files; frames are plain byte slices.
 
 mod encode2;
+mod loss2;
 mod modem;
 mod reader2;
 mod salvage2;
@@ -21,6 +22,7 @@ pub use stream::{
 };
 
 pub use encode2::{COPY_PARITY, Encode2Error, Encoder2, MAX_AGE_HEADER, Params2, age_header_len};
+pub use loss2::{LossMap, loss_map};
 pub use reader2::{
     BodyAt, BodySource, FrameLost, Head, MemorySource, ReadStats, Reader2, ScanStats, StreamInfo,
     Tail, VideoSource, frame_version, probe_head, probe_tail,
