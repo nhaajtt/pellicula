@@ -7,3 +7,4 @@
 __pycache__/
 !/docs/demo/demo.mp4
 mutants.out*/
+!/crates/pellicula/tests/frozen/*.mp4

@@ -482,13 +482,13 @@ Bạn muốn làm gì?
   0. Thoát";
 
 const SPEED_EN: &str = "Speed:
-  1. Fast, about 350 kB/s (YouTube keeps it)
+  1. Fast, about 350 kB/s (needs about 11 Mbit/s at 1080p)
   2. Balanced, about 88 kB/s
   3. Safe, about 29 kB/s (for hosts that compress hard)
 Choose 1-3 [1]: ";
 
 const SPEED_VI: &str = "Tốc độ:
-  1. Nhanh, khoảng 350 kB/s (YouTube giữ được)
+  1. Nhanh, khoảng 350 kB/s (cần khoảng 11 Mbit/s ở 1080p)
   2. Vừa, khoảng 88 kB/s
   3. An toàn, khoảng 29 kB/s (cho trang nén mạnh)
 Chọn 1-3 [1]: ";

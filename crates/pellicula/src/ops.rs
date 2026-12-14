@@ -26,15 +26,17 @@ use crate::source::VideoSource;
 /// Ready-made settings. Faster ones need the host to keep a higher bitrate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Preset {
-    /// About 29 kB/s; survives roughly 1.1 Mbit/s.
+    /// About 29 kB/s; decoded after H.264 re-encodes down to about 1.2 Mbit/s
+    /// at 1080p and 2.7 at 720p.
     Safe,
-    /// About 88 kB/s; survives roughly 2.7 Mbit/s.
+    /// About 88 kB/s; about 2.7 Mbit/s at 1080p and 6.5 at 720p.
     Balanced,
-    /// About 350 kB/s; needs roughly 10.5 Mbit/s, which YouTube was seen
-    /// to give 1080p video of this kind.
+    /// About 350 kB/s; about 11 Mbit/s at 1080p (YouTube was seen to give
+    /// 10.7 and 11.5) and 21 at 720p.
     #[default]
     Fast,
-    /// About 700 kB/s at 60 frames per second; needs roughly 21 Mbit/s.
+    /// About 700 kB/s at 60 frames per second; about 24 Mbit/s at 1080p, and
+    /// no 720p copy up to 30 kept it.
     Max,
 }
 

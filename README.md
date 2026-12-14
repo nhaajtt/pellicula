@@ -74,7 +74,7 @@ Both speak English and Vietnamese, following the system language;
 
 **The commands.**
 
-    pellicula keygen my.key                             # also writes my.key.pub
+    pellicula keygen my.key                             # also writes my.key.pub; -p locks the key file with a passphrase
     pellicula encode album album.mp4 -R my.key.pub      # file or directory in
     pellicula fetch https://youtu.be/... back.mp4       # download it again (needs yt-dlp)
     pellicula verify back.mp4                           # still decodable? no key needed
@@ -101,7 +101,7 @@ one with examples. The everyday options have a short form:
 | `-i`, `--identity` | `list`, `decode` | key file |
 | `-p`, `--passphrase` | `encode`, `list`, `decode` | ask for a passphrase (default) |
 | `-P`, `--passphrase-file` | `encode`, `list`, `decode` | read it from a file |
-| `-M`, `--max-size` | `decode` | refuse to extract more megabytes |
+| `-M`, `--max-size` | `decode` | refuse to extract more megabytes (the default is the free space of the folder) |
 | `-H`, `--height` | `fetch` | picture height to ask for |
 
 **Pick settings for a host.** `pellicula calibrate make probe.mp4` writes a
@@ -118,6 +118,17 @@ tells you the fastest settings that host leaves readable:
 
 Run `verify` on what a host gives back before deleting an original; see
 [checking a video host](docs/HOSTS.md).
+
+## Before you upload
+
+Putting data in videos on a public host may go against that host's terms of
+service, and `pellicula fetch` automates downloading them with yt-dlp. Whether
+to use either, and where, is your decision and your responsibility. Read the
+host's terms first.
+
+One copy on one host is not a backup. A host can re-encode a video again,
+hide it or delete it at any time, for any reason. Keep the originals, and run
+`pellicula verify` on what a host gives back before you trust it.
 
 ## How it works
 
@@ -141,19 +152,28 @@ behind it come from [measurements](research/channel-sim/README.md).
 A video channel carries roughly 0.3 bits of data per bit of video, so the
 host's bitrate decides the speed.
 
-| `--preset` | Data rate | Video bitrate needed | 1 GB takes |
-|---|---|---|---|
-| `safe` | about 29 kB/s | about 1.1 Mbit/s | about 10 hours |
-| `balanced` | about 88 kB/s | about 2.7 Mbit/s | about 3 hours |
-| `fast` (default) | about 350 kB/s | about 10.5 Mbit/s | about 50 minutes |
-| `max` (60 frames per second) | about 700 kB/s | about 21 Mbit/s | about 25 minutes |
+| `--preset` | Data rate | H.264 1080p needs | H.264 720p needs | 1 GB takes |
+|---|---|---|---|---|
+| `safe` | about 29 kB/s | about 1.2 Mbit/s | about 2.7 Mbit/s | about 10 hours |
+| `balanced` | about 88 kB/s | about 2.7 Mbit/s | about 6.5 Mbit/s | about 3 hours |
+| `fast` (default) | about 350 kB/s | about 11 Mbit/s | about 21 Mbit/s | about 50 minutes |
+| `max` (60 frames per second) | about 700 kB/s | about 24 Mbit/s | not even at 30 Mbit/s | about 25 minutes |
 
-The needed bitrates come from local x264 re-encodes. Two real samples back
-the default: a 1080p video of 4-pixel cells downloaded from YouTube was
-served at 10.7 Mbit/s with every one of its 8.4 million cells still clearly
-dark or bright, and a short video made by Pellicula with the `fast` preset
-came back from YouTube at 11.5 Mbit/s and decoded with no damaged frame.
-Long videos and `max` have not been tried on a real host.
+The bitrates are the lowest that decoded cleanly after a re-encode with x264
+(two-pass), measured on ten-second samples with FFmpeg 9.0.1 on 2026-12-13;
+the cliff is abrupt, and it depends on the picture size, so a host that
+serves a small copy of your video can break a `fast` upload that its large
+copy keeps. [docs/HOSTS.md](docs/HOSTS.md) has the whole table: VP9, HEVC and
+AV1, a second re-encode in a row, and the settings behind each number. In
+that test SVT-AV1 never gave a readable video, so if a host serves only AV1,
+expect to lose the data. `fetch` asks for anything but AV1 first.
+
+Two real samples agree with the default: a 1080p video of 4-pixel cells
+downloaded from YouTube was served at 10.7 Mbit/s with every one of its 8.4
+million cells still clearly dark or bright, and a short video made by
+Pellicula with the `fast` preset came back from YouTube at 11.5 Mbit/s and
+decoded with no damaged frame. Long videos and `max` have not been tried on
+a real host.
 
 Frames are drawn and read on all processor cores. On a 32-thread desktop
 the default preset encodes about 1.4 MB and verifies about 4.5 MB of data

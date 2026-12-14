@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures: throwaway keys and passphrases for videos made by 0.6.0"
+paths = ['''crates/pellicula/tests/frozen/''']

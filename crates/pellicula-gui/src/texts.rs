@@ -59,7 +59,7 @@ pub(crate) struct Texts {
 }
 
 pub(crate) const EN: Texts = Texts {
-    tagline: "Store files in a video that survives YouTube, and get them back.",
+    tagline: "Store files in a video that survives re-encoding, and get them back.",
     tab_encode: "Make a video",
     tab_decode: "Get files back",
     tab_check: "Check a video",
@@ -72,7 +72,7 @@ pub(crate) const EN: Texts = Texts {
     choose: "Choose…",
     speed: "Speed",
     fast: "Fast",
-    fast_note: "about 350 kB/s; YouTube keeps it",
+    fast_note: "about 350 kB/s; needs about 11 Mbit/s at 1080p",
     balanced: "Balanced",
     balanced_note: "about 88 kB/s",
     safe: "Safe",
@@ -113,7 +113,7 @@ pub(crate) const EN: Texts = Texts {
 };
 
 pub(crate) const VI: Texts = Texts {
-    tagline: "Cất file vào video chịu được YouTube, rồi lấy lại.",
+    tagline: "Cất file vào video chịu được việc nén lại, rồi lấy lại.",
     tab_encode: "Tạo video",
     tab_decode: "Lấy file lại",
     tab_check: "Kiểm tra",
@@ -126,7 +126,7 @@ pub(crate) const VI: Texts = Texts {
     choose: "Chọn…",
     speed: "Tốc độ",
     fast: "Nhanh",
-    fast_note: "khoảng 350 kB/s; YouTube giữ được",
+    fast_note: "khoảng 350 kB/s; cần khoảng 11 Mbit/s ở 1080p",
     balanced: "Vừa",
     balanced_note: "khoảng 88 kB/s",
     safe: "An toàn",

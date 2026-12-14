@@ -63,26 +63,45 @@ pub fn read_recipients(path: &Path) -> Result<Vec<age::x25519::Recipient>> {
     Ok(keys)
 }
 
-/// What opens a video made with `passphrase`. The work the video may ask
-/// for is capped, so a crafted video cannot keep the CPU busy for hours.
+/// What opens a video made with `passphrase`, however 0.6.0 may have read
+/// it when the video was made: see [`passphrase_variants`]. The work the
+/// video may ask for is capped, so a crafted video cannot keep the CPU busy
+/// for hours.
 #[must_use]
 pub fn passphrase_identities(passphrase: SecretString) -> Vec<Box<dyn age::Identity>> {
-    let mut identity = age::scrypt::Identity::new(passphrase);
-    identity.set_max_work_factor(MAX_SCRYPT_LOG_N);
-    vec![Box::new(identity)]
+    passphrases_identities(vec![passphrase])
+}
+
+/// The ways version 0.6.0 may have locked a video with what a person types:
+/// a passphrase file that began with a byte order mark or ended in a lone
+/// carriage return put those characters into the passphrase, which nobody
+/// can type again. Most likely first.
+fn passphrase_variants(passphrase: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for (mark, carriage) in [("", ""), ("\u{feff}", ""), ("", "\r"), ("\u{feff}", "\r")] {
+        let variant = format!("{mark}{passphrase}{carriage}");
+        if !all.contains(&variant) {
+            all.push(variant);
+        }
+    }
+    all
 }
 
 /// What opens a video made with any of `passphrases`, tried in order.
-#[must_use]
-pub fn passphrases_identities(passphrases: Vec<SecretString>) -> Vec<Box<dyn age::Identity>> {
-    let each = passphrases
-        .into_iter()
-        .map(|passphrase| {
-            let mut identity = age::scrypt::Identity::new(passphrase);
+fn passphrases_identities(passphrases: Vec<SecretString>) -> Vec<Box<dyn age::Identity>> {
+    let mut tried: Vec<String> = Vec::new();
+    let mut each = Vec::new();
+    for passphrase in passphrases {
+        for variant in passphrase_variants(passphrase.expose_secret()) {
+            if tried.contains(&variant) {
+                continue;
+            }
+            let mut identity = age::scrypt::Identity::new(SecretString::from(variant.clone()));
             identity.set_max_work_factor(MAX_SCRYPT_LOG_N);
-            identity
-        })
-        .collect();
+            each.push(identity);
+            tried.push(variant);
+        }
+    }
     vec![Box::new(AnyPassphrase(each))]
 }
 
@@ -154,45 +173,21 @@ pub fn read_identities_asking(
     Ok(all)
 }
 
-/// The first line of a file, as a passphrase to encrypt with: without a byte
-/// order mark and without a trailing carriage return, which editors on
-/// Windows add and a person cannot see or type.
+/// The first line of a file, as a passphrase: without a byte order mark and
+/// without a trailing carriage return, which editors on Windows add and a
+/// person cannot see or type. Version 0.6.0 kept them; [`passphrase_identities`]
+/// still opens videos locked that way.
 ///
 /// # Errors
 ///
 /// When the file cannot be read or its first line is empty.
 pub fn read_passphrase(path: &Path) -> Result<SecretString> {
-    let mut all = read_passphrase_readings(path)?;
-    Ok(all.swap_remove(0))
-}
-
-/// Every way the first line of a file may have been read as a passphrase,
-/// most likely first. Version 0.6.0 used the line exactly as stored, so a
-/// file with a byte order mark or a stray carriage return made a passphrase
-/// nobody could type again; opening tries the clean reading and then the old
-/// one, so that nobody who is locked out stays so.
-///
-/// # Errors
-///
-/// When the file cannot be read or its first line is empty.
-pub fn read_passphrase_readings(path: &Path) -> Result<Vec<SecretString>> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("cannot read passphrase file {}", path.display()))?;
-    let readings = passphrase_readings(&text);
-    ensure!(!readings.is_empty(), "the first line of {} is empty", path.display());
-    Ok(readings.into_iter().map(SecretString::from).collect())
-}
-
-fn passphrase_readings(text: &str) -> Vec<String> {
     let raw = text.lines().next().unwrap_or_default();
     let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim_end_matches('\r');
-    let mut all = Vec::new();
-    for line in [clean, raw] {
-        if !line.is_empty() && !all.iter().any(|seen| seen == line) {
-            all.push(line.to_owned());
-        }
-    }
-    all
+    ensure!(!clean.is_empty(), "the first line of {} is empty", path.display());
+    Ok(SecretString::from(clean.to_owned()))
 }
 
 /// Create a new key file, and next to it a `.pub` file holding the public
@@ -312,27 +307,31 @@ mod tests {
 
     #[test]
     fn a_byte_order_mark_and_carriage_returns_are_not_part_of_the_passphrase() {
-        assert_eq!(passphrase_readings("hunter2\n"), ["hunter2"]);
-        assert_eq!(passphrase_readings("hunter2\r\nsecond"), ["hunter2"]);
-        assert_eq!(passphrase_readings("\u{feff}hunter2\r\n"), ["hunter2", "\u{feff}hunter2"]);
-        assert_eq!(passphrase_readings("hunter2\r"), ["hunter2", "hunter2\r"]);
-        assert_eq!(passphrase_readings("\r\n"), Vec::<String>::new());
-        assert_eq!(passphrase_readings("\u{feff}\n"), ["\u{feff}"]);
+        let dir = Dir::new();
+        let read = |text: &str| {
+            fs::write(dir.0.join("p"), text).unwrap();
+            read_passphrase(&dir.0.join("p")).map(|p| p.expose_secret().to_owned())
+        };
+        assert_eq!(read("hunter2\n").unwrap(), "hunter2");
+        assert_eq!(read("hunter2\r\nsecond").unwrap(), "hunter2");
+        assert_eq!(read("\u{feff}hunter2\r\n").unwrap(), "hunter2");
+        assert_eq!(read("hunter2\r").unwrap(), "hunter2");
+        assert!(read("\r\n").is_err());
+        assert!(read("\u{feff}\n").is_err());
     }
 
     #[test]
     fn a_video_locked_with_the_old_reading_still_opens() {
         use std::io::{Read, Write};
-        // 0.6.0 locked the line as stored, byte order mark included.
-        let file = "\u{feff}hunter2\r\n";
-        let old = SecretString::from(file.lines().next().unwrap().to_owned());
+        // 0.6.0 locked the line as stored, byte order mark included; the
+        // person types what they see.
+        let old = SecretString::from("\u{feff}hunter2".to_owned());
         let mut locked = Vec::new();
         let mut out = age::Encryptor::with_user_passphrase(old).wrap_output(&mut locked).unwrap();
         out.write_all(b"data").unwrap();
         out.finish().unwrap();
 
-        let readings = passphrase_readings(file).into_iter().map(SecretString::from).collect();
-        let identities = passphrases_identities(readings);
+        let identities = passphrase_identities(SecretString::from("hunter2".to_owned()));
         let decryptor = age::Decryptor::new(&locked[..]).unwrap();
         let mut plain = Vec::new();
         decryptor

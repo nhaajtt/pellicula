@@ -77,11 +77,11 @@ impl OpenArgs {
             };
             return keys::read_identities_asking(&self.identity, ask);
         }
-        let passphrases = match &self.passphrase_file {
-            Some(file) => keys::read_passphrase_readings(file)?,
-            None => vec![prompt("Passphrase: ")?],
+        let passphrase = match &self.passphrase_file {
+            Some(file) => keys::read_passphrase(file)?,
+            None => prompt("Passphrase: ")?,
         };
-        Ok(keys::passphrases_identities(passphrases))
+        Ok(keys::passphrase_identities(passphrase))
     }
 }
 

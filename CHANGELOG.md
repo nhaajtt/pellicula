@@ -11,12 +11,21 @@
   be too long to open later.
 - A passphrase file with a byte order mark or a Windows line ending (as
   Notepad and PowerShell write them) now means the passphrase you typed.
-  Videos locked under the old reading still open.
+  Videos locked under the old reading still open, whether you give the file
+  or type the passphrase; a test opens videos made by 0.6.0 that way.
 - `keygen` writes the key and its public file together or not at all, under a
   temporary name only you can read (also on Windows), and `keygen -p` locks
   the key file with a passphrase.
 - If one of several video volumes cannot be put in place, none is: files that
   were there come back.
+- `docs/HOSTS.md` has a survival matrix: every preset through H.264, VP9,
+  AV1 and HEVC at 1080p and 720p, and again after a second re-encode. It
+  shows that `fast` needs about 21 Mbit/s at 720p, not 11 as at 1080p, and
+  that SVT-AV1 never gave a readable video. The README, the app and the
+  presets now say what the table shows, and CI re-tests the H.264 promises.
+- `fetch` asks for any stream but AV1 first.
+- README: uploading may go against a host's terms, `fetch` automates
+  downloading, and one copy on one host is not a backup.
 - The installer commands now download the installer from the release, not
   from the main branch, and the release lists it in SHA256SUMS.
 
