@@ -21,6 +21,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub mod container2;
+
 const MAGIC: &[u8; 5] = b"PLAR\x01";
 const TAG_END: u8 = 0;
 const TAG_DIR: u8 = 1;
@@ -75,6 +77,8 @@ pub enum ArchiveError {
     DestinationExists(PathBuf),
     /// A file changed size while it was being read.
     Changed(PathBuf),
+    /// The container uses a feature a newer Pellicula wrote that this one does not know.
+    Newer,
 }
 
 impl fmt::Display for ArchiveError {
@@ -93,6 +97,9 @@ impl fmt::Display for ArchiveError {
             Self::TooManyEntries => f.write_str("the archive holds too many entries"),
             Self::DestinationExists(path) => write!(f, "{} already exists", path.display()),
             Self::Changed(path) => write!(f, "{} changed while being read", path.display()),
+            Self::Newer => {
+                f.write_str("this video was made by a newer Pellicula; get a newer Pellicula")
+            }
         }
     }
 }

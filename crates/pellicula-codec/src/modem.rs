@@ -1,6 +1,7 @@
 //! Drawing bits as grey cells and reading them back.
 
 use pellicula_format::header::{self, Header};
+use pellicula_format::header2::Header2;
 use pellicula_format::layout::{HEADER_BAND, HEADER_CELL, HEADER_COLS, HEIGHT, WIDTH};
 use pellicula_format::{FrameError, Layout, frame};
 
@@ -160,6 +161,33 @@ fn blind_threshold(levels: &[f32]) -> f32 {
 /// Returns the header and the threshold to use for the body, measured from
 /// the header cells now that their true contents are known.
 pub(crate) fn read_header(luma: &[u8]) -> Option<(Header, f32)> {
+    read_with(luma, |bytes| {
+        let header = Header::decode(bytes, &[]).ok()?;
+        let truth = header.encode().ok()?;
+        Some((header, truth))
+    })
+}
+
+/// Like [`read_header`] for a format 2 header.
+pub(crate) fn read_header2(luma: &[u8]) -> Option<(Header2, f32)> {
+    read_with(luma, |bytes| {
+        let header = Header2::decode(bytes, &[]).ok()?;
+        let truth = header.encode().ok()?;
+        Some((header, truth))
+    })
+}
+
+/// The version of a frame whose header envelope is intact (any version).
+pub(crate) fn read_version(luma: &[u8]) -> Option<u8> {
+    read_with(luma, |bytes| Header2::envelope(bytes).ok()).map(|(version, _)| version)
+}
+
+/// Read the header band with `parse`, which returns what it found and the
+/// repaired bytes of the header as they were drawn.
+fn read_with<T>(
+    luma: &[u8],
+    parse: impl Fn(&[u8; header::ENCODED_LEN]) -> Option<(T, [u8; header::ENCODED_LEN])>,
+) -> Option<(T, f32)> {
     let top = means(luma, 0, HEADER_CELL, HEADER_COLS, HEADER_BITS);
     let bottom = means(luma, HEIGHT - HEADER_BAND, HEADER_CELL, HEADER_COLS, HEADER_BITS);
     let both: Vec<f32> = top.iter().zip(&bottom).map(|(&a, &b)| f32::midpoint(a, b)).collect();
@@ -169,8 +197,7 @@ pub(crate) fn read_header(luma: &[u8]) -> Option<(Header, f32)> {
     [both, top, bottom].iter().find_map(|levels| {
         let bytes: [u8; header::ENCODED_LEN] =
             slice(levels, blind_threshold(levels)).try_into().ok()?;
-        let header = Header::decode(&bytes, &[]).ok()?;
-        let truth = header.encode().ok()?;
+        let (header, truth) = parse(&bytes)?;
         let (mut dark, mut bright, mut dark_n, mut bright_n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for (&level, bit) in levels.iter().zip(bits(&truth)) {
             if bit {

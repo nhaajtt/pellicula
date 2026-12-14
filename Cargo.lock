@@ -2608,11 +2608,15 @@ dependencies = [
 [[package]]
 name = "pellicula-archive"
 version = "0.6.1"
+dependencies = [
+ "lz4_flex",
+]
 
 [[package]]
 name = "pellicula-codec"
 version = "0.6.1"
 dependencies = [
+ "pellicula-fec",
  "pellicula-format",
 ]
 

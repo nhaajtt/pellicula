@@ -7,11 +7,19 @@
 //!
 //! Nothing here touches video files; frames are plain byte slices.
 
+mod encode2;
 mod modem;
+mod reader2;
 mod stream;
 
 pub use modem::{FRAME_LEN, render};
 pub use pellicula_format::Layout;
 pub use stream::{
     DecodeError, DecodeStats, EncodeError, EncodeParams, StreamDecoder, StreamEncoder, stream_id_of,
+};
+
+pub use encode2::{COPY_PARITY, Encode2Error, Encoder2, MAX_AGE_HEADER, Params2, age_header_len};
+pub use reader2::{
+    BodySource, FrameLost, Head, MemorySource, ReadStats, Reader2, ScanStats, StreamInfo, Tail,
+    VideoSource, frame_version, probe_head, probe_tail,
 };

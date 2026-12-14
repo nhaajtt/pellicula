@@ -132,8 +132,18 @@ const COMPLAINT_LIMIT: u64 = 4096;
 
 impl VideoReader {
     pub(crate) fn open(program: &OsStr, input: &Path) -> Result<Self> {
+        Self::open_from(program, input, &[])
+    }
+
+    /// Only the last `seconds` of the video, found without reading the rest.
+    pub(crate) fn open_tail(program: &OsStr, input: &Path, seconds: u32) -> Result<Self> {
+        Self::open_from(program, input, &["-sseof", &format!("-{seconds}")])
+    }
+
+    fn open_from(program: &OsStr, input: &Path, before_input: &[&str]) -> Result<Self> {
         let mut cmd = base(program, &Grant::Read(input))?;
         cmd.args(["-nostdin", "-protocol_whitelist", "file,pipe"])
+            .args(before_input)
             .args(["-format_whitelist", FORMATS, "-codec_whitelist", CODECS])
             .arg("-i")
             .arg(file_url(input))

@@ -1,0 +1,318 @@
+//! Where every frame of a format 2 stream sits (FORMAT-2.md, chapter 4).
+//!
+//! Data frames are cut into superblocks of `Q = D * k`. A superblock holds its
+//! `r` data frames in file order, then its parity frames, row by row. Group `g`
+//! of a superblock with `e` groups is the data frames at positions `i` with
+//! `i mod e = g`, plus its `m` parity frames.
+
+/// The shape of one stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    k: u64,
+    m: u64,
+    depth: u64,
+    data_frames: u64,
+}
+
+/// One superblock of a [`Plan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Superblock {
+    /// Index of the superblock.
+    pub index: u64,
+    /// Sequence number of its first frame.
+    pub first_seq: u64,
+    /// Index of its first data frame in the file.
+    pub first_data: u64,
+    /// Data frames it holds.
+    pub r: u64,
+    /// Groups it holds.
+    pub e: u64,
+}
+
+impl Superblock {
+    /// Frames of the superblock, data and parity.
+    #[must_use]
+    pub fn len(&self, m: u64) -> u64 {
+        self.r + m * self.e
+    }
+
+    /// A superblock always holds at least one data frame.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.r == 0
+    }
+}
+
+/// What a body frame is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Data frame `n` of the file.
+    Data {
+        /// Index in the file.
+        n: u64,
+        /// Superblock.
+        sb: u64,
+        /// Group in the superblock.
+        g: u64,
+        /// Index in the group.
+        j: u64,
+    },
+    /// Parity row `t` of group `g` in superblock `sb`.
+    Parity {
+        /// Superblock.
+        sb: u64,
+        /// Group in the superblock.
+        g: u64,
+        /// Parity row.
+        t: u64,
+    },
+}
+
+impl Plan {
+    /// A plan for `data_frames` data frames (at least 1), or `None` when the
+    /// numbers break the format: `k`, `m` 1 to 254 with `k + m` at most 255,
+    /// `depth` 1 to 16.
+    #[must_use]
+    pub fn new(k: u8, m: u8, depth: u8, data_frames: u64) -> Option<Self> {
+        let ok = (1..=254).contains(&k)
+            && (1..=254).contains(&m)
+            && u16::from(k) + u16::from(m) <= 255
+            && (1..=16).contains(&depth)
+            && data_frames >= 1;
+        ok.then(|| Self { k: u64::from(k), m: u64::from(m), depth: u64::from(depth), data_frames })
+    }
+
+    /// Data frames of a full group.
+    #[must_use]
+    pub fn k(&self) -> u64 {
+        self.k
+    }
+
+    /// Parity frames per group.
+    #[must_use]
+    pub fn m(&self) -> u64 {
+        self.m
+    }
+
+    /// Groups of a full superblock.
+    #[must_use]
+    pub fn depth(&self) -> u64 {
+        self.depth
+    }
+
+    /// Data frames in the whole stream.
+    #[must_use]
+    pub fn data_frames(&self) -> u64 {
+        self.data_frames
+    }
+
+    /// Data frames of a full superblock.
+    #[must_use]
+    pub fn q(&self) -> u64 {
+        self.depth * self.k
+    }
+
+    /// Groups of a superblock with `r` data frames.
+    #[must_use]
+    pub fn groups_in(&self, r: u64) -> u64 {
+        if self.data_frames < self.q() {
+            let c = r.div_ceil(self.k);
+            let odd = if c % 2 == 1 { c } else { c + 1 };
+            self.depth.min(r).min(odd)
+        } else {
+            self.depth.min(r)
+        }
+    }
+
+    /// Number of superblocks.
+    #[must_use]
+    pub fn superblocks(&self) -> u64 {
+        self.data_frames.div_ceil(self.q())
+    }
+
+    /// Superblock `b`, if the stream has one.
+    #[must_use]
+    pub fn superblock(&self, b: u64) -> Option<Superblock> {
+        if b >= self.superblocks() {
+            return None;
+        }
+        let q = self.q();
+        let first_data = b * q;
+        let r = q.min(self.data_frames - first_data);
+        Some(Superblock {
+            index: b,
+            first_seq: b * (q + self.depth * self.m),
+            first_data,
+            r,
+            e: self.groups_in(r),
+        })
+    }
+
+    /// Body frames of the stream (`T`), without the header copy.
+    #[must_use]
+    pub fn total_frames(&self) -> u64 {
+        self.superblock(self.superblocks() - 1).map_or(0, |last| last.first_seq + last.len(self.m))
+    }
+
+    /// Where data frame `n` lies, as `(superblock, group, index in group, sequence)`.
+    #[must_use]
+    pub fn locate_data(&self, n: u64) -> Option<(Superblock, u64, u64, u64)> {
+        let sb = self.superblock(n / self.q())?;
+        let i = n - sb.first_data;
+        Some((sb, i % sb.e, i / sb.e, sb.first_seq + i))
+    }
+
+    /// What the body frame with this sequence number is, or `None` past the end.
+    #[must_use]
+    pub fn role(&self, seq: u64) -> Option<Role> {
+        let span = self.q() + self.depth * self.m;
+        let sb = self.superblock(seq / span)?;
+        let off = seq - sb.first_seq;
+        if off < sb.r {
+            return Some(Role::Data {
+                n: sb.first_data + off,
+                sb: sb.index,
+                g: off % sb.e,
+                j: off / sb.e,
+            });
+        }
+        let p = off - sb.r;
+        let t = p / sb.e;
+        (t < self.m).then_some(Role::Parity { sb: sb.index, g: p % sb.e, t })
+    }
+
+    /// Sequence number of parity row `t` of group `g` in `sb`.
+    #[must_use]
+    pub fn parity_seq(&self, sb: &Superblock, g: u64, t: u64) -> u64 {
+        sb.first_seq + sb.r + t * sb.e + g
+    }
+
+    /// Data frames of group `g` in `sb`: how many, in the group.
+    #[must_use]
+    pub fn group_data_len(&self, sb: &Superblock, g: u64) -> u64 {
+        (sb.r - g).div_ceil(sb.e)
+    }
+
+    /// Frames in the header copy: `kh + 8`, where `kh = ceil((H + 16) / P)`.
+    #[must_use]
+    pub fn header_copy_frames(header_len: u64, payload: u64) -> u64 {
+        (header_len + 16).div_ceil(payload) + 8
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// (N, groups per superblock, total frames) from research/format2/vectors.json,
+    /// `layout_d11`: k = 3, m = 2, D = 11.
+    const D11: [(u64, &[u64], u64); 8] = [
+        (1, &[1], 3),
+        (3, &[1], 5),
+        (4, &[3], 10),
+        (10, &[5], 20),
+        (33, &[11], 55),
+        (34, &[11, 1], 58),
+        (43, &[11, 10], 85),
+        (44, &[11, 11], 88),
+    ];
+
+    #[test]
+    fn matches_the_vectors() {
+        for (n, groups, total) in D11 {
+            let plan = Plan::new(3, 2, 11, n).unwrap();
+            let got: Vec<u64> =
+                (0..plan.superblocks()).map(|b| plan.superblock(b).unwrap().e).collect();
+            assert_eq!(got, groups, "N={n}");
+            assert_eq!(plan.total_frames(), total, "N={n}");
+        }
+        // vector 4 of the document: 11 data frames, k = 3, m = 2, D = 2
+        let plan = Plan::new(3, 2, 2, 11).unwrap();
+        assert_eq!(plan.total_frames(), 19);
+        assert_eq!(plan.role(6), Some(Role::Parity { sb: 0, g: 0, t: 0 }));
+        assert_eq!(plan.role(9), Some(Role::Parity { sb: 0, g: 1, t: 1 }));
+        assert_eq!(plan.role(10), Some(Role::Data { n: 6, sb: 1, g: 0, j: 0 }));
+        assert_eq!(plan.superblock(1).unwrap().e, 2);
+        // group 0 of superblock 1 is d6 d8 d10, group 1 is d7 d9
+        let sb = plan.superblock(1).unwrap();
+        assert_eq!((plan.group_data_len(&sb, 0), plan.group_data_len(&sb, 1)), (3, 2));
+    }
+
+    #[test]
+    fn last_data_frame_of_the_vectors() {
+        // locate_last_data_frame in the vectors: (sb, i, g, j, seq)
+        let cases = [
+            (34u64, (1, 0, 0, 0, 55)),
+            (43, (1, 9, 9, 0, 64)),
+            (44, (1, 10, 10, 0, 65)),
+            (10, (0, 9, 4, 1, 9)),
+        ];
+        for (n, (sb, i, g, j, seq)) in cases {
+            let plan = Plan::new(3, 2, 11, n).unwrap();
+            let (s, gg, jj, ss) = plan.locate_data(n - 1).unwrap();
+            assert_eq!((s.index, (n - 1) - s.first_data, gg, jj, ss), (sb, i, g, j, seq), "N={n}");
+        }
+    }
+
+    #[test]
+    fn every_sequence_has_one_role_and_it_round_trips() {
+        for (k, m, d) in [(3u8, 2u8, 11u8), (3, 2, 2), (2, 1, 5), (5, 3, 3), (1, 1, 1), (4, 2, 16)]
+        {
+            for n in 1..=(u64::from(k) * u64::from(d) * 3 + 7) {
+                let plan = Plan::new(k, m, d, n).unwrap();
+                let total = plan.total_frames();
+                let (mut data, mut parity) = (0, 0);
+                for seq in 0..total {
+                    match plan.role(seq).unwrap() {
+                        Role::Data { n: dn, sb, g, j } => {
+                            let (s, gg, jj, ss) = plan.locate_data(dn).unwrap();
+                            assert_eq!((s.index, gg, jj, ss), (sb, g, j, seq));
+                            assert!(j < plan.group_data_len(&s, g));
+                            assert!(j < plan.k());
+                            data += 1;
+                        }
+                        Role::Parity { sb, g, t } => {
+                            let s = plan.superblock(sb).unwrap();
+                            assert_eq!(plan.parity_seq(&s, g, t), seq);
+                            parity += 1;
+                        }
+                    }
+                }
+                assert_eq!(plan.role(total), None);
+                assert_eq!(data, n);
+                assert_eq!(
+                    parity,
+                    (0..plan.superblocks())
+                        .map(|b| plan.superblock(b).unwrap().e * plan.m())
+                        .sum::<u64>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn small_streams_use_the_fewest_odd_group_count() {
+        // 100 KB at profile 8 is 30 data frames: one group
+        assert_eq!(Plan::new(223, 32, 11, 30).unwrap().superblock(0).unwrap().e, 1);
+        // 374 frames: c = 2, so 3 groups
+        assert_eq!(Plan::new(223, 32, 11, 374).unwrap().superblock(0).unwrap().e, 3);
+        // a full superblock has D groups, and one frame more starts a new one
+        let q = 223 * 11;
+        assert_eq!(Plan::new(223, 32, 11, q).unwrap().superblock(0).unwrap().e, 11);
+        let plan = Plan::new(223, 32, 11, q + 1).unwrap();
+        assert_eq!((plan.superblock(0).unwrap().e, plan.superblock(1).unwrap().e), (11, 1));
+    }
+
+    #[test]
+    fn refuses_impossible_shapes() {
+        assert!(Plan::new(0, 1, 1, 1).is_none());
+        assert!(Plan::new(1, 0, 1, 1).is_none());
+        assert!(Plan::new(255, 1, 1, 1).is_none());
+        assert!(Plan::new(200, 56, 1, 1).is_none());
+        assert!(Plan::new(3, 2, 0, 1).is_none());
+        assert!(Plan::new(3, 2, 17, 1).is_none());
+        assert!(Plan::new(3, 2, 11, 0).is_none());
+        assert!(Plan::new(223, 32, 16, u64::MAX / 2).is_some());
+    }
+}

@@ -62,12 +62,12 @@ impl From<io::Error> for EncodeError {
 }
 
 /// Threads used for the per-frame work.
-fn workers() -> usize {
+pub(crate) fn workers() -> usize {
     thread::available_parallelism().map_or(1, |n| n.get().min(16))
 }
 
 /// Apply `work` to every item, on several threads, keeping the order.
-fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn parallel_map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = workers();
     if threads <= 1 || items.len() <= 1 {
         return items.iter().map(work).collect();

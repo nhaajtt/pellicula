@@ -9,6 +9,7 @@
 
 pub mod calibrate;
 pub mod doctor;
+mod f2;
 mod fetch;
 mod ffmpeg;
 pub mod keys;

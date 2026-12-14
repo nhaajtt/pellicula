@@ -15,7 +15,7 @@ use clap::ValueEnum;
 use lz4_flex::frame::FrameEncoder;
 use pellicula_archive::{ArchiveError, Summary};
 pub use pellicula_codec::DecodeStats;
-use pellicula_codec::{EncodeParams, Layout, StreamEncoder};
+use pellicula_codec::{EncodeParams, Encoder2, Layout, Params2, StreamEncoder};
 
 use crate::ffmpeg::VideoWriter;
 use crate::meter::{Cancelled, Meter, is_cancelled};
@@ -76,6 +76,12 @@ pub struct EncodeJob {
     pub crf: u8,
     /// Replace videos that already exist.
     pub force: bool,
+    /// Format of the video: 1, or 2 (FORMAT-2.md).
+    pub format: u8,
+    /// Format 2: groups per superblock, an odd number from 1 to 15.
+    pub depth: u8,
+    /// Format 2: store file modification times.
+    pub times: bool,
 }
 
 impl EncodeJob {
@@ -94,6 +100,9 @@ impl EncodeJob {
             group_parity: 32,
             crf: 12,
             force: false,
+            format: 1,
+            depth: 11,
+            times: true,
         }
     }
 
@@ -143,6 +152,7 @@ pub fn encode(
     ensure!(job.hold > 0 && job.fps > 0, "hold and frames per second must be positive");
     let layout = Layout::from_profile(job.cell).context("unsupported cell size")?;
     ensure!(job.input.exists(), "{} does not exist", job.input.display());
+    ensure!(job.format == 1 || job.format == 2, "the format must be 1 or 2");
     let mut stream_id = [0u8; 8];
     getrandom::fill(&mut stream_id).context("no random numbers from the system")?;
     let params = EncodeParams {
@@ -159,8 +169,12 @@ pub fn encode(
         force: job.force,
         made: Vec::new(),
     };
-    let done = draw(ffmpeg, job, &mut volumes, encryptor, params, meter)
-        .and_then(|report| volumes.commit().map(|()| report));
+    let done = if job.format == 2 {
+        draw2(ffmpeg, job, &mut volumes, encryptor, stream_id, meter)
+    } else {
+        draw(ffmpeg, job, &mut volumes, encryptor, params, meter)
+    }
+    .and_then(|report| volumes.commit().map(|()| report));
     if done.is_err() {
         volumes.discard();
     }
@@ -241,6 +255,77 @@ fn draw(
 }
 
 /// Counts what passes through into the meter.
+/// The same as [`draw`] for format 2: the container is planned and every limit checked
+/// before the first frame is drawn.
+fn draw2(
+    ffmpeg: &OsStr,
+    job: &EncodeJob,
+    volumes: &mut Volumes,
+    encryptor: age::Encryptor,
+    stream_id: [u8; 8],
+    meter: &Meter,
+) -> Result<(u64, Summary)> {
+    ensure!(job.volume_frames.is_none(), "volumes are not made in format 2 yet");
+    ensure!(job.depth % 2 == 1 || job.depth == 0, "the depth of format 2 must be odd");
+    let params = Params2 {
+        layout: Layout::from_profile(job.cell).context("unsupported cell size")?,
+        k: job.group_data,
+        m: job.group_parity,
+        depth: job.depth,
+        hold: job.hold,
+        volume: 0,
+        stream_id,
+    };
+    Encoder2::new(io::empty(), params).map_err(|e| anyhow!("{e}"))?;
+    let plan = pellicula_archive::container2::plan(&job.input, job.times).map_err(explain)?;
+    let summary = plan.summary.clone();
+    let (sealed_out, sealed_in) = pipe::pipe();
+    let (drawn, sealed) = thread::scope(|scope| {
+        let sealing = scope.spawn(move || -> Result<()> {
+            let mut sealed = encryptor.wrap_output(sealed_out)?;
+            pellicula_archive::container2::write(
+                &plan,
+                stream_id,
+                Metered { inner: &mut sealed, meter },
+            )
+            .map_err(explain)?;
+            sealed.finish()?.close();
+            Ok(())
+        });
+        let drawn = (|| -> Result<u64> {
+            let mut encoder = Encoder2::new(sealed_in, params).map_err(|e| anyhow!("{e}"))?;
+            let mut video: Option<VideoWriter> = None;
+            let mut frames = 0u64;
+            while let Some(luma) = encoder.next_frame().map_err(|e| anyhow!("{e}"))? {
+                meter.check()?;
+                for _ in 0..job.hold {
+                    let writer = match &mut video {
+                        Some(writer) => writer,
+                        None => video.insert(VideoWriter::create(
+                            ffmpeg,
+                            &volumes.start()?,
+                            job.crf,
+                            job.fps,
+                        )?),
+                    };
+                    writer.write(&luma)?;
+                }
+                frames += 1;
+            }
+            video.context("nothing to encode")?.finish()?;
+            Ok(frames)
+        })();
+        let sealed = sealing.join().unwrap_or_else(|_| Err(anyhow!("the packing thread died")));
+        (drawn, sealed)
+    });
+    match (drawn, sealed) {
+        (Ok(frames), Ok(())) => Ok((frames, summary)),
+        (Err(drawing), Ok(())) => Err(drawing),
+        (Err(drawing), Err(_)) if !has_io_kind(&drawing, pipe::ABORTED) => Err(drawing),
+        (_, Err(sealing)) => Err(sealing.context("cannot pack the input")),
+    }
+}
+
 struct Metered<'a, W> {
     inner: W,
     meter: &'a Meter,
@@ -423,10 +508,19 @@ pub fn decode(
     meter: &Meter,
 ) -> Result<Recovered> {
     ensure!(!output.exists(), "{} already exists", output.display());
+    if let Some(first) = inputs.first() {
+        match crate::f2::detect(ffmpeg, first)? {
+            Some(1) | None => {}
+            Some(2) => {
+                return crate::f2::decode(ffmpeg, inputs, output, identities, max_bytes, meter);
+            }
+            Some(other) => return Err(newer(other)),
+        }
+    }
     let mut recovered = None;
     into_place(output, |partial| {
         let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
-        let mut unpacked = Unpadded::new(open(&mut source, identities)?);
+        let mut unpacked = Unpadded::new(open_stream(&mut source, identities)?);
         // Every chunk is authenticated before it reaches the unpacker; the
         // last one also proves that nothing was cut off.
         let summary =
@@ -463,18 +557,26 @@ pub fn list(
     meter: &Meter,
     visit: impl FnMut(&str, Option<u64>),
 ) -> Result<Recovered> {
+    if let Some(first) = inputs.first() {
+        match crate::f2::detect(ffmpeg, first)? {
+            Some(1) | None => {}
+            Some(2) => return crate::f2::list(ffmpeg, inputs, identities, meter, visit),
+            Some(other) => return Err(newer(other)),
+        }
+    }
     let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
-    let mut unpacked = Unpadded::new(open(&mut source, identities)?);
+    let mut unpacked = Unpadded::new(open_stream(&mut source, identities)?);
     let summary = pellicula_archive::list(&mut unpacked, visit).map_err(explain)?;
     drop(unpacked);
     let stats = source.finish()?;
     Ok(Recovered { files: summary.files, bytes: summary.bytes, stats })
 }
 
-fn open<'a>(
-    source: &'a mut VideoSource<'_>,
+/// Decrypt the age file read from `source`.
+pub(crate) fn open_stream<R: io::Read>(
+    source: R,
     identities: &[Box<dyn age::Identity>],
-) -> Result<impl io::Read + 'a> {
+) -> Result<impl io::Read + use<R>> {
     let decryptor = age::Decryptor::new(source).map_err(|e| unwrap_io(e, "not decryptable"))?;
     decryptor
         .decrypt(identities.iter().map(|identity| &**identity))
@@ -505,6 +607,13 @@ impl Health {
 ///
 /// When the stream cannot be recovered, or the meter is cancelled.
 pub fn verify(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> Result<Health> {
+    if let Some(first) = inputs.first() {
+        match crate::f2::detect(ffmpeg, first)? {
+            Some(1) | None => {}
+            Some(2) => return crate::f2::verify(ffmpeg, inputs, meter),
+            Some(other) => return Err(newer(other)),
+        }
+    }
     let mut source = VideoSource::open(ffmpeg, inputs, meter)?;
     let bytes = io::copy(&mut source, &mut io::sink())?;
     let stats = source.finish()?;
@@ -523,7 +632,7 @@ pub fn fetch(yt_dlp: &OsStr, url: &str, output: &Path, height: u16) -> Result<()
 }
 
 /// Mark failures that come from the stored stream, not from this machine.
-fn explain(error: ArchiveError) -> anyhow::Error {
+pub(crate) fn explain(error: ArchiveError) -> anyhow::Error {
     let stream_fault = matches!(&error, ArchiveError::Malformed(_))
         || matches!(&error, ArchiveError::Io { what, .. } if what == "cannot read the archive");
     let too_large = matches!(&error, ArchiveError::TooLarge { .. });
@@ -546,6 +655,12 @@ fn unwrap_io(error: age::DecryptError, what: &'static str) -> anyhow::Error {
         age::DecryptError::Io(e) => anyhow::Error::new(e),
         other => anyhow::Error::new(other).context(what),
     }
+}
+
+fn newer(version: u8) -> anyhow::Error {
+    anyhow!(
+        "This video was made in format {version}. This program reads formats 1 and 2. Get a newer Pellicula."
+    )
 }
 
 #[cfg(test)]

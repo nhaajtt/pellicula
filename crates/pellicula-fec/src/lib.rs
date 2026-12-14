@@ -125,6 +125,29 @@ impl ReedSolomon {
         Ok(())
     }
 
+    /// Feed one data byte into a running parity computation.
+    ///
+    /// `state` is [`Self::parity`] bytes, all zero at the start. After the
+    /// data bytes of a codeword have been fed in order, `state` holds exactly
+    /// what [`Self::encode`] would have produced for them. This lets parity be
+    /// built up as data arrives, without keeping the data.
+    ///
+    /// A `state` of the wrong length is left untouched.
+    pub fn absorb(&self, state: &mut [u8], byte: u8) {
+        let r = self.parity();
+        if state.len() != r {
+            return;
+        }
+        let feedback = byte ^ state[0];
+        state.copy_within(1.., 0);
+        state[r - 1] = 0;
+        if feedback != 0 {
+            for (p, &g) in state.iter_mut().zip(&self.generator[1..]) {
+                *p ^= gf256::mul(feedback, g);
+            }
+        }
+    }
+
     /// Repair `codeword` (data followed by parity) in place.
     ///
     /// `erasures` lists positions known to be unreliable; their current
@@ -281,6 +304,21 @@ fn errata_locator(syndromes: &[u8], erasure_locators: impl Iterator<Item = u8>) 
     clippy::cast_possible_wrap
 )]
 mod tests {
+    #[test]
+    fn absorbing_byte_by_byte_equals_encoding() {
+        for r in [1usize, 2, 8, 32] {
+            let rs = ReedSolomon::new(r).unwrap();
+            let data: Vec<u8> = (0..200u32).map(|i| (i * 37 + 11) as u8).collect();
+            let mut want = vec![0u8; r];
+            rs.encode(&data, &mut want).unwrap();
+            let mut state = vec![0u8; r];
+            for &b in &data {
+                rs.absorb(&mut state, b);
+            }
+            assert_eq!(state, want, "r = {r}");
+        }
+    }
+
     use super::*;
 
     #[test]

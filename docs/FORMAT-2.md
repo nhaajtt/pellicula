@@ -227,9 +227,14 @@ measurements (`research/format2/`; method in the README there):
   hole of 210 frames. Both are beyond a group at `D` = 1 (32 frames) and inside
   `D * m` for `D` of 7 or more (224).
 * **Cuts.** Inside full superblocks, a hole of `B` consecutive frames is fully
-  repaired when `B <= D * m`; in the last superblock, which has `e` groups, when
-  `B <= e * m` (with `e` as in the layout above: a one-group stream repairs `m`
-  frames, a stream of three groups `3m`). Losses elsewhere in the same groups
+  repaired when `B <= D * m`, because there `r` is a multiple of `D` and the parity
+  rows are in step with the data. In the last superblock, which has `e` groups,
+  that holds only if `r` is a multiple of `e` (then `B <= e * m`); otherwise the
+  parity rows start out of step with the data and a hole that crosses the
+  boundary can cost one group an extra frame, so the guarantee is
+  `B <= e * (m - 1) + 1`. (A one-group stream repairs `m` frames either way. Found
+  by a test of the reader, not by the model: the first version of this sentence
+  said `e * m`.) Losses elsewhere in the same groups
   (for example a re-encode that also drops frames) use up the same budget of
   `m` per group, and what is left over is what a cut may take. With no other loss in full superblocks: D=1 repairs 32 frames (1.1 s at 30 fps, hold 1), D=7 224
   (7.5 s), D=11 352 (11.7 s); 35 s at hold 3 (`safe`). One more frame than
@@ -503,7 +508,7 @@ hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 
 | Damage | What is lost |
 |---|---|
-| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, `e * m` in the last one; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
+| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, in the last one `e * m` if `r` is a multiple of `e` and else `e * (m - 1) + 1`; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
 | a hole of `T` seconds past that | the data of the hole: `T` x 351 KB at `fast` (10 s = 3.5 MB), `T` x 29 KB at `safe`; the age chunks (65 552 bytes, 5 or 6 frames, 0.2 s at `fast`) that touch it and so the files whose bytes lie there, all others open |
 | the start of the video cut by more than `D * m` frames | the data frames cut; the header copy (4) gives the key, every later chunk opens |
 | the end of the video cut | the final marker is gone and so is the table: the reader walks the records from the head and reports every file that was complete, and "the end of the video is missing from *h:mm:ss*" |

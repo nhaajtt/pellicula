@@ -113,6 +113,16 @@ enum Command {
         /// Replace the output if it exists.
         #[arg(short, long)]
         force: bool,
+        /// Format of the video: 1 (the one every version reads), or 2
+        /// (one file can be read without the rest; FORMAT-2.md).
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2), help_heading = help::ADVANCED)]
+        format: u8,
+        /// Format 2: groups per superblock, an odd number from 1 to 15.
+        #[arg(long, default_value_t = 11, value_parser = clap::value_parser!(u8).range(1..=16), hide = true)]
+        depth: u8,
+        /// Format 2: do not store file modification times.
+        #[arg(long, help_heading = help::ADVANCED)]
+        no_times: bool,
     },
     /// Recover and decrypt what a video stores, into a new directory.
     #[command(after_help = help::DECODE)]
@@ -346,6 +356,9 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             group_parity,
             crf,
             force,
+            format,
+            depth,
+            no_times,
         } => {
             let mut job = EncodeJob::new(input, output, preset);
             job.cell = cell.unwrap_or(job.cell);
@@ -357,6 +370,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             job.volume_frames = job.volume_frames.or(volume_frames);
             (job.group_data, job.group_parity, job.crf, job.force) =
                 (group_data, group_parity, crf, force);
+            (job.format, job.depth, job.times) = (format, depth, !no_times);
             let encoded = ops::encode(ffmpeg, &job, seal.encryptor()?, &meter)?;
             for path in &encoded.skipped {
                 writeln!(io::stderr(), "note: skipped {} (not a regular file)", path.display())?;
