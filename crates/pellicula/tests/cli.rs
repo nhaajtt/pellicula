@@ -224,7 +224,12 @@ fn a_video_re_encoded_as_h264_hevc_vp9_or_av1_decodes() {
         ("libx264", &["-crf", "12"], "h264.mp4"),
         ("libx265", &["-crf", "12", "-tag:v", "hvc1"], "hevc.mp4"),
         ("libvpx-vp9", &["-crf", "12", "-b:v", "0"], "vp9.webm"),
-        ("libsvtav1", &["-crf", "12", "-preset", "8"], "av1.mp4"),
+        // The FFmpeg that the Windows installer brings knows AV1 only through libaom.
+        if encoders.contains("libsvtav1") {
+            ("libsvtav1", &["-crf", "12", "-preset", "8"], "av1.mp4")
+        } else {
+            ("libaom-av1", &["-crf", "12", "-b:v", "0", "-cpu-used", "8"], "av1.mp4")
+        },
     ];
     for (encoder, args, name) in cases {
         if !encoders.contains(encoder) {
