@@ -83,6 +83,10 @@ Both speak English and Vietnamese, following the system language;
     pellicula list back.mp4 -i my.key                   # what is inside
     pellicula decode back.mp4 restored -i my.key        # into a new directory
 
+With `encode --format 2` (new, not yet the default) `list` and
+`decode back.mp4 one --only album/photo.jpg` read only the part of the video
+that holds the table or that file, which matters for long videos.
+
 With no key options, `encode`, `list` and `decode` ask for a passphrase;
 `-P` (`--passphrase-file`) reads one from a file. There is no unencrypted
 mode.

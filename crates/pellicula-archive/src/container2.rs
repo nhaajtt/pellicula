@@ -643,6 +643,11 @@ impl Index {
         entry: &Entry,
         target: &Path,
     ) -> Result<(), ArchiveError> {
+        if entry.dir {
+            fs::create_dir_all(target).map_err(io_at("cannot create", target))?;
+            apply_meta(target, entry.meta, true);
+            return Ok(());
+        }
         r.seek(SeekFrom::Start(entry.offset)).map_err(io_stream("cannot read the container"))?;
         let mut r = BufReader::new(r.take(entry.record_len()));
         let record = read_record(&mut r)?;

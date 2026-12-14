@@ -38,6 +38,40 @@ pub(crate) fn frame_count(ffmpeg: &OsStr, input: &Path) -> Option<u64> {
     parse(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Duration in seconds and frame rate of `input`, if its container says.
+pub(crate) fn timing(ffmpeg: &OsStr, input: &Path) -> Option<(f64, f64)> {
+    let program = ffprobe_for(ffmpeg);
+    let mut cmd = sandbox::command(&program, &Grant::Read(input)).ok()?;
+    let mut url = OsString::from("file:");
+    url.push(std::path::absolute(input).unwrap_or_else(|_| input.to_owned()));
+    cmd.args(["-v", "error", "-protocol_whitelist", "file"])
+        .args(["-format_whitelist", "mov,matroska", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=avg_frame_rate,duration:format=duration"])
+        .args(["-of", "default=noprint_wrappers=1"])
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_timing(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_timing(text: &str) -> Option<(f64, f64)> {
+    let numbers = |key: &str| -> Vec<&str> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .map(str::trim)
+            .collect()
+    };
+    let (num, den) = numbers("avg_frame_rate").first()?.split_once('/')?;
+    let fps = num.parse::<f64>().ok()? / den.parse::<f64>().ok()?.max(1.0);
+    let duration = numbers("duration").iter().find_map(|d| d.parse::<f64>().ok())?;
+    (fps.is_finite() && fps > 0.0 && duration.is_finite() && duration > 0.0)
+        .then_some((duration, fps))
+}
+
 fn parse(text: &str) -> Option<u64> {
     let field = |key: &str| {
         text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).map(str::trim)
@@ -58,6 +92,16 @@ fn parse(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_is_the_duration_and_the_frame_rate() {
+        assert_eq!(
+            parse_timing("avg_frame_rate=30/1\nduration=2.5\nduration=2.6\n"),
+            Some((2.5, 30.0))
+        );
+        assert_eq!(parse_timing("avg_frame_rate=0/0\nduration=N/A\n"), None);
+        assert_eq!(parse_timing(""), None);
+    }
 
     #[test]
     fn the_frame_count_comes_from_the_container_or_from_duration_and_rate() {

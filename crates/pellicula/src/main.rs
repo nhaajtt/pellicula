@@ -139,6 +139,10 @@ enum Command {
         /// the free space in the folder of the output.
         #[arg(short = 'M', long, value_name = "MB")]
         max_size: Option<u64>,
+        /// Recover only these files or directories (paths as `list` shows them),
+        /// reading only the part of the video they lie in. Format 2 videos only.
+        #[arg(long, num_args = 1.., value_name = "PATH")]
+        only: Vec<String>,
     },
     /// Download a video from a host with yt-dlp, ready for `verify` and `decode`.
     #[command(after_help = help::FETCH)]
@@ -390,8 +394,8 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
         Command::Fetch { url, output, height, yt_dlp } => {
             ops::fetch(&yt_dlp, &url, &output, height)?;
         }
-        Command::Decode { inputs, output, open, max_size } => {
-            decode(&mut out, ffmpeg, &inputs, &output, &open, max_size, &meter)?;
+        Command::Decode { inputs, output, open, max_size, only } => {
+            decode(&mut out, ffmpeg, &inputs, &output, &open, max_size, &only, &meter)?;
         }
         Command::Calibrate { step: Calibrate::Make { output, seconds, fps, crf } } => {
             ensure!(!output.exists(), "{} already exists", output.display());
@@ -419,7 +423,9 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
             })?;
             printed?;
             report_damage(&found.stats)?;
-            writeln!(out, "{} files, {} bytes", found.files, found.bytes)?;
+            let read =
+                found.listed_frames.map_or(String::new(), |n| format!("; read {n} video frames"));
+            writeln!(out, "{} files, {} bytes{read}", found.files, found.bytes)?;
         }
         Command::Verify { inputs } => {
             show_health(&mut out, &ops::verify(ffmpeg, &inputs, &meter)?)?;
@@ -433,6 +439,7 @@ fn run(command: Command, ffmpeg: &OsStr) -> Result<()> {
 }
 
 /// Extract the stored files, within the limit given or the free space.
+#[allow(clippy::too_many_arguments)]
 fn decode(
     out: &mut impl Write,
     ffmpeg: &OsStr,
@@ -440,6 +447,7 @@ fn decode(
     output: &Path,
     open: &OpenArgs,
     max_size: Option<u64>,
+    only: &[String],
     meter: &Meter,
 ) -> Result<()> {
     let identities = open.identities()?;
@@ -451,7 +459,11 @@ fn decode(
         let how = if max_size.is_some() { "as asked" } else { "the free space" };
         writeln!(io::stderr(), "note: writing at most {} MB ({how})", limit >> 20)?;
     }
-    let found = ops::decode(ffmpeg, inputs, output, &identities, limit, meter)?;
+    let found = if only.is_empty() {
+        ops::decode(ffmpeg, inputs, output, &identities, limit, meter)?
+    } else {
+        ops::decode_only(ffmpeg, inputs, output, only, &identities, limit, meter)?
+    };
     report_damage(&found.stats)?;
     writeln!(
         out,

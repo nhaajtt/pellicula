@@ -136,8 +136,14 @@ impl VideoReader {
     }
 
     /// Only the last `seconds` of the video, found without reading the rest.
-    pub(crate) fn open_tail(program: &OsStr, input: &Path, seconds: u32) -> Result<Self> {
-        Self::open_from(program, input, &["-sseof", &format!("-{seconds}")])
+    pub(crate) fn open_tail(program: &OsStr, input: &Path, seconds: f64) -> Result<Self> {
+        Self::open_from(program, input, &["-sseof", &format!("-{seconds:.3}")])
+    }
+
+    /// The video from `start` seconds on, found without reading what comes before
+    /// (FFmpeg decodes from the key frame before it).
+    pub(crate) fn open_at(program: &OsStr, input: &Path, start: f64) -> Result<Self> {
+        Self::open_from(program, input, &["-ss", &format!("{:.3}", start.max(0.0))])
     }
 
     fn open_from(program: &OsStr, input: &Path, before_input: &[&str]) -> Result<Self> {
@@ -195,7 +201,9 @@ impl VideoReader {
         let said = self.complaints.take().and_then(|t| t.join().ok()).unwrap_or_default();
         if !status.success() {
             let cause = explain(&said).map(|c| format!(" Cause: {c}.")).unwrap_or_default();
-            bail!("FFmpeg could not read the video ({status}): {}{cause}", said.trim());
+            // FFmpeg's own report runs to many lines; the last says what stopped it
+            let last = said.trim().lines().last().unwrap_or_default().trim();
+            bail!("FFmpeg could not read the video ({status}): {last}{cause}");
         }
         Ok(())
     }

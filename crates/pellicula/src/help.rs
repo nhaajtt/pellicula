@@ -46,7 +46,8 @@ pub(crate) const DECODE: &str = "\
 Examples:
   pellicula decode album.mp4 restored             asks for the passphrase
   pellicula decode album.mp4 restored -i my.key
-  pellicula decode a.001.mp4 a.002.mp4 restored   every part, in order";
+  pellicula decode a.001.mp4 a.002.mp4 restored   every part, in order
+  pellicula decode album.mp4 one --only album/a.bin   just that file";
 
 pub(crate) const FETCH: &str = "\
 Examples:
@@ -98,6 +99,6 @@ mod tests {
                 assert_eq!(error.kind(), ErrorKind::DisplayHelp, "{example}: {error}");
             }
         }
-        assert_eq!(seen, 24);
+        assert_eq!(seen, 25);
     }
 }

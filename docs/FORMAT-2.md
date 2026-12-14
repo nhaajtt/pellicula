@@ -183,13 +183,22 @@ A straight line is wrong after a cut (a piece taken out of the middle leaves
 a jump in the sequence), with a variable frame rate, and after a removed
 leader. So the line is only the first guess. **The reader finds a frame by
 search:** it keeps the pairs (video frame, sequence) it has decoded, estimates
-the video frame for the wanted sequence by interpolation between the two
-nearest pairs on either side (or extrapolation from the nearest two), decodes
-there, and corrects by the sequence it reads: it takes the new pair and
-interpolates again. The number of decodes is bounded (16 per frame wanted);
-when the bound is reached, or the pairs are not increasing, the reader scans
-forward or backward frame by frame from the nearest known pair, and a scan is
-always correct, only slower. A sequence that is not in the video (a lost frame
+the video frame for the wanted sequence by interpolation between the nearest
+pair before and the nearest pair after it (the first and the last body frame
+are known from the probe), starts decoding a little before that place (12 video
+frames and 3 times `hold`), and corrects by the sequence it reads: a frame
+before the one wanted is followed forward for up to 150 video frames, a frame
+after it becomes the new upper pair. The number of jumps is bounded (8 per
+frame wanted); when the bound is reached the reader scans forward frame by
+frame from the last frame known to lie before the wanted one, and a scan is
+always correct, only slower. (An earlier text allowed 16 and a backward scan;
+a backward scan is never needed, because the pair before the wanted frame
+is always known.) `list` falls back to reading the video from the start
+when the table cannot be read by this route (the full decode is the reference
+answer); `--only` does not fall back, it refuses with the reason and the
+advice to decode without `--only`. A frame the search calls absent is
+rebuilt from its group like any lost frame, so a wrong "absent" costs
+reads, never bytes: what is written is authenticated by age. A sequence that is not in the video (a lost frame
 or a hole) is recognised when the neighbours on both sides are found and
 differ by more than one. Tested (`pellicula/tests`): a piece cut out of the
 middle, 30 to 25 fps, and a removed leader; in each the wanted frames are
@@ -443,6 +452,24 @@ profile 4 and 20 or 21 at profile 8.
    fetches the other frames of the group until it has `k` (data frames first),
    `D` frames apart. This is the only case in which it reads more than the
    steps above.
+
+**When a file is whole.** Neither the table nor the records hold a hash of a
+file's content, and none is needed: a file is whole when every age chunk that
+holds its record opened (each chunk carries its own authentication, bound to
+its place), the record equals the table's entry, and the data came out at
+exactly `size` bytes (for LZ4, the frame decoded to exactly `size`). A reader
+writes a file under its name only then. The same holds for `--only`, for a
+read after repair and for the walk of 7: there is no weaker way to a file.
+
+**Measured** with the program (`decode --only`, `list`; frames counted are the
+video frames handed over by FFmpeg, not the frames it decodes before a key
+frame): a 1 881-frame video of 8 files (1.27 MB, `safe`, `k` 10, `m` 6, `D`
+3): `list` and a file of 1 byte or 2 000 bytes 297 frames (15.8 %), a file of
+65 536 bytes 440, one of 400 000 bytes 1 017, everything 1 881. The 297 are a
+cost of every read, not of the size: the probe of the first and last frames,
+the age header, the last chunk that holds the trailer (20 frames at 3 video
+frames each) and the table. In the test suite a smaller video of 776 to
+1 113 frames shows the same 297 to 344.
 
 **The expected share** (`research/format2/frames_to_read.py`, from the layout
 above, not from a finished writer): a 1 MB file in the middle of a 1 GB payload

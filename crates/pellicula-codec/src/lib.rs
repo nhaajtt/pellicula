@@ -10,6 +10,7 @@
 mod encode2;
 mod modem;
 mod reader2;
+mod seek2;
 mod stream;
 
 pub use modem::{FRAME_LEN, render};
@@ -23,3 +24,4 @@ pub use reader2::{
     BodySource, FrameLost, Head, MemorySource, ReadStats, Reader2, ScanStats, StreamInfo, Tail,
     VideoSource, frame_version, probe_head, probe_tail,
 };
+pub use seek2::{Anchor, SeekSource, SeekStats, VideoAt};

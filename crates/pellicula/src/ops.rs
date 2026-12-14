@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::ValueEnum;
 use lz4_flex::frame::FrameEncoder;
 use pellicula_archive::{ArchiveError, Summary};
@@ -489,6 +489,8 @@ pub struct Recovered {
     pub bytes: u64,
     /// How the video held up.
     pub stats: DecodeStats,
+    /// Video frames a listing read, for formats that read only a part (else `None`).
+    pub listed_frames: Option<u64>,
 }
 
 /// Recover and decrypt what `inputs` store into the new directory `output`.
@@ -509,7 +511,7 @@ pub fn decode(
 ) -> Result<Recovered> {
     ensure!(!output.exists(), "{} already exists", output.display());
     if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first)? {
+        match crate::f2::detect(ffmpeg, first, meter)? {
             Some(1) | None => {}
             Some(2) => {
                 return crate::f2::decode(ffmpeg, inputs, output, identities, max_bytes, meter);
@@ -527,10 +529,44 @@ pub fn decode(
             pellicula_archive::unpack(&mut unpacked, partial, max_bytes).map_err(explain)?;
         drop(unpacked);
         let stats = source.finish()?;
-        recovered = Some(Recovered { files: summary.files, bytes: summary.bytes, stats });
+        recovered = Some(Recovered {
+            files: summary.files,
+            bytes: summary.bytes,
+            stats,
+            listed_frames: None,
+        });
         Ok(())
     })?;
     recovered.context("nothing was recovered")
+}
+
+/// Recover only the files and directories named in `only` (and everything below a
+/// directory) into the new directory `output`, reading only the frames they lie in.
+/// Format 2 videos only.
+///
+/// # Errors
+///
+/// As for [`decode`]; also when a name is not in the video or the video is in format 1.
+pub fn decode_only(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    output: &Path,
+    only: &[String],
+    identities: &[Box<dyn age::Identity>],
+    max_bytes: u64,
+    meter: &Meter,
+) -> Result<Recovered> {
+    ensure!(!output.exists(), "{} already exists", output.display());
+    let first = inputs.first().context("no video given")?;
+    match crate::f2::detect(ffmpeg, first, meter)? {
+        Some(2) => {
+            crate::f2::decode_only(ffmpeg, inputs, output, only, identities, max_bytes, meter)
+        }
+        Some(1) | None => {
+            bail!("--only works on videos in format 2; decode this one completely instead")
+        }
+        Some(other) => Err(newer(other)),
+    }
 }
 
 /// How much `decode` may write by default into the folder that will hold
@@ -558,7 +594,7 @@ pub fn list(
     visit: impl FnMut(&str, Option<u64>),
 ) -> Result<Recovered> {
     if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first)? {
+        match crate::f2::detect(ffmpeg, first, meter)? {
             Some(1) | None => {}
             Some(2) => return crate::f2::list(ffmpeg, inputs, identities, meter, visit),
             Some(other) => return Err(newer(other)),
@@ -569,7 +605,7 @@ pub fn list(
     let summary = pellicula_archive::list(&mut unpacked, visit).map_err(explain)?;
     drop(unpacked);
     let stats = source.finish()?;
-    Ok(Recovered { files: summary.files, bytes: summary.bytes, stats })
+    Ok(Recovered { files: summary.files, bytes: summary.bytes, stats, listed_frames: None })
 }
 
 /// Decrypt the age file read from `source`.
@@ -577,6 +613,17 @@ pub(crate) fn open_stream<R: io::Read>(
     source: R,
     identities: &[Box<dyn age::Identity>],
 ) -> Result<impl io::Read + use<R>> {
+    let decryptor = age::Decryptor::new(source).map_err(|e| unwrap_io(e, "not decryptable"))?;
+    decryptor
+        .decrypt(identities.iter().map(|identity| &**identity))
+        .map_err(|e| unwrap_io(e, "cannot decrypt"))
+}
+
+/// Decrypt the age file read from `source`, which can be searched.
+pub(crate) fn open_stream_seekable<R: io::Read + io::Seek>(
+    source: R,
+    identities: &[Box<dyn age::Identity>],
+) -> Result<impl io::Read + io::Seek + use<R>> {
     let decryptor = age::Decryptor::new(source).map_err(|e| unwrap_io(e, "not decryptable"))?;
     decryptor
         .decrypt(identities.iter().map(|identity| &**identity))
@@ -608,7 +655,7 @@ impl Health {
 /// When the stream cannot be recovered, or the meter is cancelled.
 pub fn verify(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> Result<Health> {
     if let Some(first) = inputs.first() {
-        match crate::f2::detect(ffmpeg, first)? {
+        match crate::f2::detect(ffmpeg, first, meter)? {
             Some(1) | None => {}
             Some(2) => return crate::f2::verify(ffmpeg, inputs, meter),
             Some(other) => return Err(newer(other)),

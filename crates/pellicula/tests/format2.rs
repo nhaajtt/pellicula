@@ -157,3 +157,246 @@ fn survives_a_re_encode_and_a_cut_at_the_start() {
     ok(&["decode", "cut.mp4", "from-cut", "-P", "pw.txt"], &s.0);
     same_tree(&s.0.join("album"), &s.0.join("from-cut/album"));
 }
+
+// ---------------------------------------------------------------- reading part of a video
+
+/// The number in "N video frames" of a program's output.
+fn frames_said(text: &str) -> u64 {
+    let found = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find_map(|w| w[1].starts_with("video").then(|| w[0].parse::<u64>().ok()).flatten());
+    assert!(found.is_some(), "no frame count in {text}");
+    found.unwrap()
+}
+
+const BIG: [&str; 3] = ["big1.bin", "big2.bin", "big3.bin"];
+
+/// Files of the sizes that matter: none, one byte, one frame of the stream (3 341 bytes at
+/// the setting used), exactly one age chunk (65 536), three that run across the borders of
+/// superblocks (60 data frames of 3 341 bytes each), names in other scripts and a deep folder.
+fn make_set(dir: &Path) -> Vec<String> {
+    let album = dir.join("album");
+    let mut made: Vec<(String, Vec<u8>)> = vec![
+        ("empty".into(), Vec::new()),
+        ("one".into(), vec![0x5a]),
+        ("frame.bin".into(), noise(3341, 3)),
+        ("chunk.bin".into(), noise(65_536, 4)),
+        ("note.txt".into(), "small, small\n".repeat(150).into_bytes()),
+        ("日本語/ファイル.txt".into(), "こんにちは、世界\n".repeat(300).into_bytes()),
+        ("日本語/Привет мир.bin".into(), noise(5000, 5)),
+        ("a/b/c/d/e/f/g/deep.txt".into(), "deep down\n".repeat(500).into_bytes()),
+        ("a/b/side.bin".into(), noise(7000, 6)),
+    ];
+    for (i, name) in BIG.iter().enumerate() {
+        made.push(((*name).into(), noise(150_000, 10 + i as u32)));
+    }
+    made.push(("zz-last.txt".into(), "the last file\n".repeat(60).into_bytes()));
+    let mut names = Vec::new();
+    for (name, bytes) in made {
+        let path = name.split('/').fold(album.clone(), |p, part| p.join(part));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        names.push(name);
+    }
+    fs::write(dir.join("pw.txt"), "format two passphrase\n").unwrap();
+    names
+}
+
+fn encode_set(dir: &Path) -> Vec<String> {
+    let names = make_set(dir);
+    let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
+    let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6"];
+    ok(&[&args[..], &shape[..]].concat(), dir);
+    names
+}
+
+fn read_all(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(here) = stack.pop() {
+        for entry in fs::read_dir(&here).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(entry.path());
+            } else {
+                let rel =
+                    entry.path().strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+                found.push((rel, fs::read(entry.path()).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `--only` gives, for every file of the set and for every folder, exactly what the full
+/// decode gives, from fewer frames; `list` agrees with the full decode on the names.
+fn only_is_the_same_as_everything(dir: &Path, video: &str, names: &[String]) {
+    let whole_out = format!("whole-{video}");
+    let said = ok(&["decode", video, &whole_out, "-P", "pw.txt"], dir);
+    let whole = frames_said(&said);
+    let everything = read_all(&dir.join(&whole_out));
+    let stored: Vec<_> =
+        read_all(&dir.join("album")).into_iter().map(|(p, b)| (format!("album/{p}"), b)).collect();
+    assert!(everything == stored, "{video}: the full decode differs from what was stored");
+    let listed = ok(&["list", video, "-P", "pw.txt"], dir);
+    for name in names {
+        assert!(listed.contains(name.as_str()), "{video}: {name} missing from {listed}");
+    }
+    assert!(
+        frames_said(&listed) * 10 <= whole * 4,
+        "{video}: list read {} of {whole}",
+        frames_said(&listed)
+    );
+    for (i, name) in names.iter().enumerate() {
+        let out = format!("one-{video}-{i}");
+        let said =
+            ok(&["decode", video, &out, "-P", "pw.txt", "--only", &format!("album/{name}")], dir);
+        let got = read_all(&dir.join(&out));
+        let want: Vec<_> =
+            everything.iter().filter(|(p, _)| *p == format!("album/{name}")).cloned().collect();
+        assert_eq!(want.len(), 1, "{name}");
+        assert!(got == want, "{video}: --only {name} gives other bytes than the full decode");
+        let read = frames_said(&said);
+        assert!(read < whole, "{video}: {name} took {read} frames, the whole video {whole}");
+    }
+    // by folder
+    for folder in ["日本語", "a/b", "a"] {
+        let out = format!("dir-{video}-{}", folder.len());
+        ok(&["decode", video, &out, "-P", "pw.txt", "--only", &format!("album/{folder}")], dir);
+        let prefix = format!("album/{folder}/");
+        let want: Vec<_> =
+            everything.iter().filter(|(p, _)| p.starts_with(&prefix)).cloned().collect();
+        assert!(want.len() >= 2, "{folder}");
+        assert!(read_all(&dir.join(&out)) == want, "{video}: folder {folder}");
+    }
+    // two names at once, and a name that is not there
+    let two = format!("two-{video}");
+    ok(&["decode", video, &two, "-P", "pw.txt", "--only", "album/one", "album/big3.bin"], dir);
+    assert_eq!(read_all(&dir.join(&two)).len(), 2);
+    let bad = pellicula(&["decode", video, "nothing", "-P", "pw.txt", "--only", "album/zzz"], dir);
+    assert!(!bad.status.success() && !dir.join("nothing").exists());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("is not in the video"));
+}
+
+#[test]
+fn only_and_list_are_the_same_as_a_full_decode_on_a_clean_video() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-only-clean");
+    let names = encode_set(&s.0);
+    only_is_the_same_as_everything(&s.0, "a.mp4", &names);
+}
+
+#[test]
+fn only_is_the_same_with_a_piece_cut_out_of_the_middle() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-only-hole");
+    let names = encode_set(&s.0);
+    // 1.5 s = 45 video frames = 15 frames of the stream out of the middle: inside D * m = 18
+    ffmpeg(
+        &[
+            "-i",
+            "a.mp4",
+            "-vf",
+            "select='not(between(t,18,19.5))',setpts=N/FRAME_RATE/TB",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            "hole.mp4",
+        ],
+        &s.0,
+    );
+    only_is_the_same_as_everything(&s.0, "hole.mp4", &names);
+}
+
+#[test]
+fn only_is_the_same_after_a_change_of_frame_rate() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-only-fps");
+    let names = encode_set(&s.0);
+    // 30 to 25 frames a second: every frame of the stream was shown 3 times, now 2 or 3
+    ffmpeg(
+        &[
+            "-i", "a.mp4", "-vf", "fps=25", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
+            "slow.mp4",
+        ],
+        &s.0,
+    );
+    only_is_the_same_as_everything(&s.0, "slow.mp4", &names);
+}
+
+#[test]
+fn only_is_the_same_when_the_first_second_is_cut() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-only-start");
+    let names = encode_set(&s.0);
+    ffmpeg(
+        &[
+            "-ss", "1", "-i", "a.mp4", "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
+            "cut.mp4",
+        ],
+        &s.0,
+    );
+    only_is_the_same_as_everything(&s.0, "cut.mp4", &names);
+}
+
+/// A video that cannot be read ends in one clear sentence, soon, with no panic.
+#[test]
+fn a_video_that_cannot_be_read_ends_in_a_sentence_not_a_hang_or_a_panic() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-unreadable");
+    make_album(&s.0);
+    encode(&s.0, &["--depth", "3"]);
+    fs::write(s.0.join("noise.mp4"), noise(300_000, 77)).unwrap();
+    fs::write(s.0.join("empty.mp4"), b"").unwrap();
+    ffmpeg(
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=1920x1080:r=30:d=3",
+            "-pix_fmt",
+            "yuv420p",
+            "black.mp4",
+        ],
+        &s.0,
+    );
+    let bytes = fs::read(s.0.join("a.mp4")).unwrap();
+    fs::write(s.0.join("half.mp4"), &bytes[..bytes.len() / 2]).unwrap();
+    fs::write(s.0.join("head.mp4"), &bytes[..4096]).unwrap();
+    let started = std::time::Instant::now();
+    for video in ["noise.mp4", "empty.mp4", "black.mp4", "half.mp4", "head.mp4", "missing.mp4"] {
+        for args in [
+            vec!["list", video, "-P", "pw.txt"],
+            vec!["verify", video],
+            vec!["decode", video, "out", "-P", "pw.txt"],
+            vec!["decode", video, "out", "-P", "pw.txt", "--only", "album/a.bin"],
+        ] {
+            let out = pellicula(&args, &s.0);
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+            assert!(
+                !said.contains("panicked") && said.trim().lines().count() <= 4,
+                "{args:?}: {said}"
+            );
+            assert!(said.contains("error: "), "{args:?}: {said}");
+            assert!(!s.0.join("out").exists(), "{args:?} left a folder");
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(300), "took {:?}", started.elapsed());
+}

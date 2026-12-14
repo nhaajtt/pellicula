@@ -406,6 +406,26 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> VideoSource<I> {
     }
 }
 
+impl<I: Iterator<Item = io::Result<Vec<u8>>>> VideoSource<I> {
+    /// The next body frame in the video, whatever its sequence number: `(sequence, payload)`,
+    /// the payload `None` if its body failed its checks. `None` at the end of the video.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the frames fail with.
+    pub fn next_body(&mut self) -> io::Result<Option<(u64, Option<Vec<u8>>)>> {
+        loop {
+            if let Some(front) = self.ready.pop_front() {
+                self.floor = front.0 + 1;
+                return Ok(Some(front));
+            }
+            if !self.fill()? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
 impl<I: Iterator<Item = io::Result<Vec<u8>>>> BodySource for VideoSource<I> {
     fn payload(&mut self, seq: u64) -> io::Result<Option<Vec<u8>>> {
         if seq < self.floor {
@@ -447,16 +467,18 @@ impl<I: Iterator<Item = io::Result<Vec<u8>>>> BodySource for VideoSource<I> {
 pub struct Head {
     /// The first body frame that could be read.
     pub header: Header2,
+    /// How many video frames came before it.
+    pub index: u64,
 }
 
 /// Find the first readable body frame (not the leader, not a header copy).
 #[must_use]
 pub fn probe_head(frames: impl Iterator<Item = io::Result<Vec<u8>>>) -> Option<Head> {
-    for luma in frames {
+    for (index, luma) in (0u64..).zip(frames) {
         let Ok(luma) = luma else { return None };
         if let Some((header, _)) = modem::read_header2(&luma) {
             if header.kind == Kind::Body {
-                return Some(Head { header });
+                return Some(Head { header, index });
             }
         }
     }
@@ -470,6 +492,9 @@ pub struct Tail {
     pub stream_len: Option<u64>,
     /// Frames of the header copy, by index (data, then parity).
     pub copy: Vec<Option<Vec<u8>>>,
+    /// The last body frame whose header could be read: its sequence number and how many
+    /// video frames of the stretch came before it.
+    pub last_body: Option<(u64, u64)>,
 }
 
 /// Read the last frames of a video: the final marker and the header copy.
@@ -481,10 +506,14 @@ pub fn probe_tail(frames: impl Iterator<Item = io::Result<Vec<u8>>>, head: &Head
     let mut slots: HashMap<u32, Option<Vec<u8>>> = HashMap::new();
     let mut copy_len = 0usize;
     let mut last_seq = None;
-    for luma in frames.map_while(Result::ok) {
+    let mut last_body = None;
+    for (index, luma) in (0u64..).zip(frames.map_while(Result::ok)) {
         let Some((h, threshold)) = modem::read_header2(&luma) else { continue };
         if h.stream_id != head.stream_id || h.profile != head.profile {
             continue;
+        }
+        if h.kind == Kind::Body {
+            last_body = Some((u64::from(h.sequence), index));
         }
         if let Some(len) = h.stream_len {
             if h.kind != Kind::Leader {
@@ -508,7 +537,7 @@ pub fn probe_tail(frames: impl Iterator<Item = io::Result<Vec<u8>>>, head: &Head
     let copy = (0..copy_len)
         .map(|i| slots.get(&u32::try_from(i).unwrap_or(u32::MAX)).cloned().flatten())
         .collect();
-    Tail { stream_len, copy }
+    Tail { stream_len, copy, last_body }
 }
 
 /// The format version of a video frame whose header envelope is intact.

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Format 2 (only with `encode --format 2`; format 1 stays the default):
+  `list` and `decode --only PATH...` now read only the part of the video they
+  need. `list` reads the table at the end of the video, and `--only` takes the
+  named files, or every file below a named folder, out of the frames they lie
+  in, also from a video that was re-encoded at another frame rate, cut at the
+  start or cut in the middle. On a test video of 1,881 frames, `list` and a
+  1-byte file read 297, a 64 KB file 440 and a 400 KB file 1,017 (all of it:
+  1,881); each result is byte for byte what `decode` gives. A file is written
+  only when all of its bytes came out of the video intact. A file that cannot
+  be read is not written and the message says so. A video that cannot be read
+  at all ends in one line, not a crash.
 - Tests: a new test gives `verify` and `decode` hundreds of damaged, truncated
   and hostile versions of a real video (flipped bytes, zeroed ranges, huge box
   sizes, cut ends, inserted and swapped pieces) and requires an exit within a
