@@ -695,3 +695,43 @@ fn short_options_do_the_same_as_long_ones() {
     ok(&["decode", "v.mp4", "out", "-P", "pass.txt", "-M", "1"], dir);
     assert_eq!(std::fs::read(dir.join("out/note.txt")).unwrap(), b"short options");
 }
+
+/// What a confined downloader gets on Linux: one folder to write in, and the
+/// network only when asked for.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_downloader_writes_in_its_folder_and_reaches_the_network_only_when_allowed() {
+    let scratch = Scratch::new("downloader");
+    let dir = &scratch.0;
+    fs::create_dir_all(dir.join("room")).unwrap();
+    fs::create_dir_all(dir.join("other")).unwrap();
+    let helper = |extra: &[&str], script: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_pellicula"))
+            .args(["sandbox-exec", "--require", "--write-dir"])
+            .arg(dir.join("room"))
+            .args(extra)
+            .args(["--", "/bin/bash", "-c", script])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        out.status.success()
+    };
+    assert!(helper(&[], &format!("echo hi > '{}'", dir.join("room/a").display())));
+    assert!(dir.join("room/a").is_file());
+    assert!(!helper(&[], &format!("echo hi > '{}'", dir.join("other/b").display())));
+    assert!(!dir.join("other/b").exists());
+    // Without the network flag no connection can be made; with it, one can
+    // (checked against an unconfined attempt, so offline machines pass).
+    let reach = "exec 3<>/dev/tcp/1.1.1.1/443";
+    let open = Command::new("/bin/bash").args(["-c", reach]).status().is_ok_and(|s| s.success());
+    if open {
+        // Landlock can only refuse connections from kernel 6.7 on.
+        let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        let mut numbers = release.split(['.', '-']).filter_map(|n| n.parse::<u32>().ok());
+        let (major, minor) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+        if (major, minor) >= (6, 7) {
+            assert!(!helper(&[], reach));
+        }
+        assert!(helper(&["--net"], reach));
+    }
+}
