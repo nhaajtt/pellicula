@@ -169,21 +169,26 @@ fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<pellicula_codec::FrameLost>),
         "{err}"
     );
-    // the last superblock has 3 groups of m = 3 and r = 7, not a multiple of 3: the parity rows start
-    // out of step with the data, so a hole is guaranteed only up to e*(m-1)+1 = 7 frames, anywhere in it
+    // the last superblock has 3 groups of m = 3 and r = 7, not a multiple of 3: the parity frames
+    // go on round robin from the data, so a hole of e*m = 9 frames is repaired wherever it lies
     let last = plan.superblock(plan.superblocks() - 1).unwrap();
     assert_eq!((last.r, last.e), (7, 3));
     let len = (last.r + last.e * plan.m()) as usize;
-    for start in 0..=len - 7 {
+    let hole = (last.e * plan.m()) as usize;
+    for start in 0..=len - hole {
         let mut hurt = bodies.clone();
-        for f in hurt.iter_mut().skip(last.first_seq as usize + start).take(7) {
+        for f in hurt.iter_mut().skip(last.first_seq as usize + start).take(hole) {
             *f = None;
         }
-        assert_eq!(read_all(info.clone(), hurt, false).unwrap(), bytes, "hole of 7 at {start}");
+        assert_eq!(
+            read_all(info.clone(), hurt, false).unwrap(),
+            bytes,
+            "hole of {hole} at {start}"
+        );
     }
-    // and e*m = 9 frames from the first data frame are not: one group loses 4
+    // and one frame more, from the first data frame on, costs one group 4 frames
     let mut hurt = bodies;
-    for f in hurt.iter_mut().skip(last.first_seq as usize).take(9) {
+    for f in hurt.iter_mut().skip(last.first_seq as usize).take(hole + 1) {
         *f = None;
     }
     assert!(read_all(info, hurt, false).is_err());

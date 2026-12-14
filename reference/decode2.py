@@ -204,7 +204,7 @@ def stream_bytes(lock, length, body, copy):
         for g in range(e):
             members = [first + g + j * e for j in range(-(-(r - g) // e))]
             frames = [body.get(start + (x - first)) for x in members]
-            frames += [body.get(start + r + t * e + g) for t in range(m)]
+            frames += [body.get(start + r + t * e + (g - r) % e) for t in range(m)]
             fixed = rebuild_group(frames, len(members), m, p)
             for x, f in zip(members, fixed or [None] * len(members)):
                 data[x] = f

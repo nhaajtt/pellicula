@@ -1,9 +1,10 @@
 //! Where every frame of a format 2 stream sits (FORMAT-2.md, chapter 4).
 //!
 //! Data frames are cut into superblocks of `Q = D * k`. A superblock holds its
-//! `r` data frames in file order, then its parity frames, row by row. Group `g`
-//! of a superblock with `e` groups is the data frames at positions `i` with
-//! `i mod e = g`, plus its `m` parity frames.
+//! `r` data frames in file order, then its parity frames. Group `g` of a
+//! superblock with `e` groups is the data frames at positions `i` with
+//! `i mod e = g`, plus its `m` parity frames; parity frame `j` (position
+//! `r + j`) belongs to group `(r + j) mod e` as its row `j div e`.
 
 /// The shape of one stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,13 +179,13 @@ impl Plan {
         }
         let p = off - sb.r;
         let t = p / sb.e;
-        (t < self.m).then_some(Role::Parity { sb: sb.index, g: p % sb.e, t })
+        (t < self.m).then_some(Role::Parity { sb: sb.index, g: (sb.r + p) % sb.e, t })
     }
 
     /// Sequence number of parity row `t` of group `g` in `sb`.
     #[must_use]
     pub fn parity_seq(&self, sb: &Superblock, g: u64, t: u64) -> u64 {
-        sb.first_seq + sb.r + t * sb.e + g
+        sb.first_seq + sb.r + t * sb.e + (g + sb.e - sb.r % sb.e) % sb.e
     }
 
     /// Data frames of group `g` in `sb`: how many, in the group.
@@ -233,6 +234,12 @@ mod tests {
         assert_eq!(plan.role(6), Some(Role::Parity { sb: 0, g: 0, t: 0 }));
         assert_eq!(plan.role(9), Some(Role::Parity { sb: 0, g: 1, t: 1 }));
         assert_eq!(plan.role(10), Some(Role::Data { n: 6, sb: 1, g: 0, j: 0 }));
+        // superblock 1 has r = 5 data frames and e = 2 groups: the round robin goes on
+        let sb1 = plan.superblock(1).unwrap();
+        for (seq, g, t) in [(15, 1, 0), (16, 0, 0), (17, 1, 1), (18, 0, 1)] {
+            assert_eq!(plan.role(seq), Some(Role::Parity { sb: 1, g, t }));
+            assert_eq!(plan.parity_seq(&sb1, g, t), seq);
+        }
         assert_eq!(plan.superblock(1).unwrap().e, 2);
         // group 0 of superblock 1 is d6 d8 d10, group 1 is d7 d9
         let sb = plan.superblock(1).unwrap();
@@ -314,5 +321,48 @@ mod tests {
         assert!(Plan::new(3, 2, 17, 1).is_none());
         assert!(Plan::new(3, 2, 11, 0).is_none());
         assert!(Plan::new(223, 32, 16, u64::MAX / 2).is_some());
+    }
+    /// A hole of `e * m` consecutive frames inside a superblock takes at most
+    /// `m` frames from every group, for every size of the last superblock.
+    #[test]
+    fn a_hole_of_e_times_m_frames_costs_every_group_at_most_m() {
+        let mut checked = 0u32;
+        for depth in [1u8, 3, 5, 7, 11] {
+            for (k, m) in [(2u8, 1u8), (3, 2), (2, 3), (3, 8)] {
+                let q = u64::from(depth) * u64::from(k);
+                for n in 1..=(3 * q + 2 * u64::from(depth) + 3) {
+                    let plan = Plan::new(k, m, depth, n).unwrap();
+                    for b in 0..plan.superblocks() {
+                        let sb = plan.superblock(b).unwrap();
+                        let (e, len) = (sb.e, sb.len(u64::from(m)));
+                        assert_eq!(len, sb.r + e * u64::from(m));
+                        let who = |off: u64| match plan.role(sb.first_seq + off).unwrap() {
+                            Role::Data { g, .. } | Role::Parity { g, .. } => g,
+                        };
+                        // every group has exactly m parity frames, rows 0..m once
+                        let mut rows = vec![0u64; usize::try_from(e * u64::from(m)).unwrap()];
+                        for off in sb.r..len {
+                            if let Some(Role::Parity { g, t, .. }) = plan.role(sb.first_seq + off) {
+                                rows[usize::try_from(g * u64::from(m) + t).unwrap()] += 1;
+                            }
+                        }
+                        assert!(rows.iter().all(|&c| c == 1), "n={n} k={k} m={m} d={depth}");
+                        let w = e * u64::from(m);
+                        for start in 0..len {
+                            let mut hit = vec![0u64; usize::try_from(e).unwrap()];
+                            for off in start..len.min(start + w) {
+                                hit[usize::try_from(who(off)).unwrap()] += 1;
+                            }
+                            assert!(
+                                hit.iter().all(|&c| c <= u64::from(m)),
+                                "n={n} k={k} m={m} d={depth} sb={b} start={start}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
     }
 }

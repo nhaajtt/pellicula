@@ -67,7 +67,7 @@ def frame_table(n_data, k, m, depth):
         r = min(q, n_data - n)                       # data frames in this superblock
         out += [('d', n + i) for i in range(r)]
         df = groups_in(r, n_data, k, depth)          # groups that have data
-        out += [('p', b, g, t) for t in range(m) for g in range(df)]
+        out += [('p', b, (r + j) % df, j // df) for j in range(m * df)]
         n += r; b += 1
     return out
 

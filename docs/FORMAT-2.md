@@ -97,8 +97,11 @@ have fewer. Superblock `b` has `r = min(Q, N - bQ)` data frames and `e` groups, 
 Its frames follow each other in the video as:
 
 1. its `r` data frames, in file order (position `i = 0 .. r-1`, data frame `bQ + i`);
-2. its parity frames, for `t = 0 .. m-1`, for `g = 0 .. e-1`: parity frame
-   `t` of group `g` (position `r + t*e + g`).
+2. its parity frames, `e * m` of them: parity frame `j` (`j = 0 .. e*m-1`, position
+   `r + j`) belongs to group `(r + j) mod e` and is its parity frame `t = j div e`.
+   The round robin of the data goes on through the parity, so `e` frames in a row
+   touch every group once, whatever `r` is; for a full superblock (`r = Q`, a
+   multiple of `e`) this is the order `t = 0 .. m-1`, `g = 0 .. e-1`.
 
 Group `g` consists of the data frames with `i mod e = g` (in order of `i`: its
 index in the group is `i div e`), and its `m` parity frames. All superblocks
@@ -226,15 +229,13 @@ measurements (`research/format2/`; method in the README there):
   cut from the start: one hole of 102 frames; 7 s cut from the middle: one
   hole of 210 frames. Both are beyond a group at `D` = 1 (32 frames) and inside
   `D * m` for `D` of 7 or more (224).
-* **Cuts.** Inside full superblocks, a hole of `B` consecutive frames is fully
-  repaired when `B <= D * m`, because there `r` is a multiple of `D` and the parity
-  rows are in step with the data. In the last superblock, which has `e` groups,
-  that holds only if `r` is a multiple of `e` (then `B <= e * m`); otherwise the
-  parity rows start out of step with the data and a hole that crosses the
-  boundary can cost one group an extra frame, so the guarantee is
-  `B <= e * (m - 1) + 1`. (A one-group stream repairs `m` frames either way. Found
-  by a test of the reader, not by the model: the first version of this sentence
-  said `e * m`.) Losses elsewhere in the same groups
+* **Cuts.** A hole of `B` consecutive frames of a superblock costs every group
+  at most `ceil(B/e)` frames, because the group of a position follows the round
+  robin right through data and parity (4). It is therefore fully repaired when
+  `B <= e * m`: `D * m` in every full superblock, `e * m` in the last (a test
+  walks every hole of every size of last superblock, `layout2.rs`; an earlier
+  order that restarted at group 0 for the parity frames lost this when `r` was
+  no multiple of `e`, and a test of the reader found it). Losses elsewhere in the same groups
   (for example a re-encode that also drops frames) use up the same budget of
   `m` per group, and what is left over is what a cut may take. With no other loss in full superblocks: D=1 repairs 32 frames (1.1 s at 30 fps, hold 1), D=7 224
   (7.5 s), D=11 352 (11.7 s); 35 s at hold 3 (`safe`). One more frame than
@@ -508,7 +509,7 @@ hold 3), after the 12.5 % of parity (`k = 223`, `m = 32`).
 
 | Damage | What is lost |
 |---|---|
-| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, in the last one `e * m` if `r` is a multiple of `e` and else `e * (m - 1) + 1`; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
+| frames lost, at most `m` in each group (a re-encode at or above the cliff; a cut of up to `D * m` = 352 frames inside full superblocks, `e * m` in the last superblock; losses of another kind in the same groups use up the same budget) | nothing; 11.7 s at `fast`, 35 s at `safe` |
 | a hole of `T` seconds past that | the data of the hole: `T` x 351 KB at `fast` (10 s = 3.5 MB), `T` x 29 KB at `safe`; the age chunks (65 552 bytes, 5 or 6 frames, 0.2 s at `fast`) that touch it and so the files whose bytes lie there, all others open |
 | the start of the video cut by more than `D * m` frames | the data frames cut; the header copy (4) gives the key, every later chunk opens |
 | the end of the video cut | the final marker is gone and so is the table: the reader walks the records from the head and reports every file that was complete, and "the end of the video is missing from *h:mm:ss*" |
@@ -665,7 +666,8 @@ Some, so that the layout is checkable from here:
    `071c1d1e` and `f9e3e5ef`.
 4. **Frame order** for 11 data frames, `k` = 3, `m` = 2, `D` = 2, `P` = 4:
    `d0 d1 d2 d3 d4 d5 p(0,g0,r0) p(0,g1,r0) p(0,g0,r1) p(0,g1,r1)`
-   `d6 d7 d8 d9 d10 p(1,g0,r0) p(1,g1,r0) p(1,g0,r1) p(1,g1,r1)`; group 0 of
+   `d6 d7 d8 d9 d10 p(1,g1,r0) p(1,g0,r0) p(1,g1,r1) p(1,g0,r1)` (5 data frames, so
+   the first parity frame, position 5, belongs to group 5 mod 2 = 1); group 0 of
    superblock 0 is `d0 d2 d4`, group 1 is `d1 d3 d5`; superblock 1 has 5 data
    frames and `e = 2` groups (`d6 d8 d10`, `d7 d9`).
 4b. **Odd depth, small streams** (`vectors.json`, `layout_d11`): `k` = 3, `m` = 2,

@@ -352,11 +352,11 @@ impl<R: Read> Encoder2<R> {
         }
         let acc = self.acc.take().ok_or(Encode2Error::TooLong)?;
         let final_len = last.then_some(self.consumed);
-        for t in 0..usize::from(m) {
-            for g in 0..e {
-                self.push(Kind::Body, self.seq, acc.frame(g, t), final_len, (k, m, depth))?;
-                self.seq += 1;
-            }
+        // parity frame j (position r + j) belongs to group (r + j) mod e, row j div e
+        for pos in 0..e * usize::from(m) {
+            let (group, row) = ((r + pos) % e, pos / e);
+            self.push(Kind::Body, self.seq, acc.frame(group, row), final_len, (k, m, depth))?;
+            self.seq += 1;
         }
         if last {
             self.copy_frames()?;
