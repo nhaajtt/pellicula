@@ -56,6 +56,22 @@ pub fn examine(ffmpeg: &OsStr, yt_dlp: &OsStr) -> Vec<Finding> {
             version(&probe::ffprobe_for(ffmpeg), "-version", 2),
             "not found; reading a video shows no progress",
         ),
+        match decoders(ffmpeg) {
+            Some(names) if names.is_empty() => Finding {
+                part: "decoders",
+                state: State::Note,
+                detail:
+                    "no software AV1 decoder (libdav1d or libaom); videos a host re-encoded to \
+                         AV1 cannot be read"
+                        .to_owned(),
+            },
+            Some(names) => good("decoders", format!("AV1 is read with {}", names.join(", "))),
+            None => Finding {
+                part: "decoders",
+                state: State::Note,
+                detail: "could not list the decoders".to_owned(),
+            },
+        },
         match trial(ffmpeg) {
             Ok(bytes) => good("trial", format!("{bytes} bytes stored in a video and recovered")),
             Err(e) => Finding { part: "trial", state: State::Bad, detail: format!("{e:#}") },
@@ -77,6 +93,13 @@ pub fn examine(ffmpeg: &OsStr, yt_dlp: &OsStr) -> Vec<Finding> {
             Finding { part: "sandbox", state: State::Note, detail }
         },
     ]
+}
+
+/// The software AV1 decoders this FFmpeg has; `None` if it cannot say.
+fn decoders(ffmpeg: &OsStr) -> Option<Vec<&'static str>> {
+    let listing = output(ffmpeg, &["-hide_banner", "-decoders"])?;
+    let has = |name: &str| listing.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    Some(["libdav1d", "libaom-av1"].into_iter().filter(|n| has(n)).collect())
 }
 
 /// What `program` prints, if it runs and succeeds.

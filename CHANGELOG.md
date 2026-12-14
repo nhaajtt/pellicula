@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Videos a host re-encoded to AV1 can be read. FFmpeg's software AV1
+  decoders are named `libdav1d` and `libaom-av1`, which the codec whitelist
+  left out, so no AV1 video ever opened, however good. A test now reads real
+  H.264, HEVC, VP9 and AV1 files through the whole decode; the error names
+  this cause, and `pellicula doctor` says when FFmpeg has no software AV1
+  decoder.
+
 - Windows: FFmpeg now runs in an AppContainer. It cannot read your other
   files, open a network connection or start another program.
 - `decode` no longer writes without a limit: by default it stops at the free

@@ -200,6 +200,44 @@ fn a_directory_survives_a_low_bitrate_transcode_and_a_720p_round_trip() {
     check("small.mkv", "small");
 }
 
+/// A host may hand back any of these. Each is read through the whole decode
+/// with the sandbox on (the program confines FFmpeg wherever it can).
+#[test]
+fn a_video_re_encoded_as_h264_hevc_vp9_or_av1_decodes() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let scratch = Scratch::new("codecs");
+    let dir = &scratch.0;
+    let data = noise(40_000);
+    fs::write(dir.join("data.raw"), &data).unwrap();
+    let public = keygen(dir, "key.txt");
+    ok(
+        &[&["encode", "data.raw", "a.mp4", "-r", &public, "--preset", "safe"][..], &SMALL_GROUPS]
+            .concat(),
+        dir,
+    );
+    let encoders = Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().unwrap();
+    let encoders = String::from_utf8_lossy(&encoders.stdout).into_owned();
+    let require = std::env::var_os("PELLICULA_REQUIRE_FFMPEG").is_some();
+    let cases: [(&str, &[&str], &str); 4] = [
+        ("libx264", &["-crf", "12"], "h264.mp4"),
+        ("libx265", &["-crf", "12", "-tag:v", "hvc1"], "hevc.mp4"),
+        ("libvpx-vp9", &["-crf", "12", "-b:v", "0"], "vp9.webm"),
+        ("libsvtav1", &["-crf", "12", "-preset", "8"], "av1.mp4"),
+    ];
+    for (encoder, args, name) in cases {
+        if !encoders.contains(encoder) {
+            assert!(!require, "{encoder} is required but FFmpeg has none");
+            continue;
+        }
+        ffmpeg(&[&["-i", "a.mp4", "-c:v", encoder][..], args, &[name]].concat(), dir);
+        let out = format!("out-{name}");
+        ok(&["decode", name, &out, "-i", "key.txt"], dir);
+        assert_eq!(fs::read(dir.join(&out).join("data.raw")).unwrap(), data, "{name}");
+    }
+}
+
 #[test]
 fn a_video_split_into_volumes_lists_and_decodes_only_when_complete() {
     if !have_ffmpeg() {
