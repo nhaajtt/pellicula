@@ -1,0 +1,103 @@
+//! Helpers the integration tests share: run the program and ffmpeg, make scratch folders.
+#![allow(dead_code, clippy::unwrap_used, clippy::cast_possible_truncation, clippy::as_conversions)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+pub(crate) fn have_ffmpeg() -> bool {
+    let found = Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
+    assert!(
+        found || std::env::var_os("PELLICULA_REQUIRE_FFMPEG").is_none(),
+        "ffmpeg is required but was not found"
+    );
+    found
+}
+
+pub(crate) fn pellicula(args: &[&str], dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pellicula")).args(args).current_dir(dir).output().unwrap()
+}
+
+pub(crate) fn ok(args: &[&str], dir: &Path) -> String {
+    let out = pellicula(args, dir);
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+pub(crate) fn ffmpeg(args: &[&str], dir: &Path) {
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "ffmpeg {args:?}");
+}
+
+pub(crate) struct Scratch(pub(crate) PathBuf);
+
+impl Scratch {
+    pub(crate) fn new(name: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn noise(len: usize, seed: u32) -> Vec<u8> {
+    let mut x = 0x9E37_79B9_u32 ^ seed;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect()
+}
+
+pub(crate) fn read_all(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(here) = stack.pop() {
+        for entry in fs::read_dir(&here).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(entry.path());
+            } else {
+                let rel =
+                    entry.path().strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+                found.push((rel, fs::read(entry.path()).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Remove `from` to `to` seconds of `a.mp4` into `name`.
+pub(crate) fn cut_out(dir: &Path, from: &str, to: &str, name: &str) {
+    ffmpeg(
+        &[
+            "-i",
+            "a.mp4",
+            "-vf",
+            &format!("select='not(between(t,{from},{to}))',setpts=N/FRAME_RATE/TB"),
+            "-c:v",
+            "libx264",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            name,
+        ],
+        dir,
+    );
+}

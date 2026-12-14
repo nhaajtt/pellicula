@@ -755,7 +755,7 @@ fn only_after_full_pass(
         let mut found = decode(ffmpeg, inputs, &full, identities, max_bytes, meter)?;
         let mut files = 0u64;
         let mut bytes = 0u64;
-        into_place(output, |partial| {
+        let placed = into_place(output, |partial| {
             fs::create_dir(partial)?;
             for wanted in only {
                 let clean = wanted.replace('\\', "/");
@@ -766,7 +766,12 @@ fn only_after_full_pass(
                     .iter()
                     .any(|d| d.path == clean || d.path.starts_with(&format!("{clean}/")));
                 if !from.exists() {
-                    ensure!(named_damaged, "{wanted} is not in the video (see `pellicula list`)");
+                    // a file the walk did not reach cannot be told from one that is not there,
+                    // when the table that lists them is lost
+                    ensure!(
+                        named_damaged || found.names_lost,
+                        "{wanted} is not in the video (see `pellicula list`)"
+                    );
                     continue;
                 }
                 let to = clean.split('/').fold(partial.to_owned(), |p, part| p.join(part));
@@ -779,8 +784,17 @@ fn only_after_full_pass(
                 files += f;
                 bytes += b;
             }
-            Ok(())
-        })?;
+            // nothing whole: no folder is made
+            if files == 0 && (found.names_lost || !found.damaged.is_empty()) {
+                Err(NothingWhole.into())
+            } else {
+                Ok(())
+            }
+        });
+        match placed {
+            Err(e) if e.downcast_ref::<NothingWhole>().is_none() => return Err(e),
+            _ => {}
+        }
         found.damaged.retain(|d| {
             only.iter().any(|w| {
                 let c = w.replace('\\', "/");

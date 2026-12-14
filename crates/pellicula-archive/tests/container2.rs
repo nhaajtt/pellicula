@@ -581,3 +581,51 @@ fn the_walk_without_a_table_steps_over_a_lost_file_and_stops_at_a_lost_head() {
             .is_none_or(|x| x != "part"))
     );
 }
+
+#[test]
+fn a_scratch_folder_of_a_killed_run_is_removed_by_the_next_run_and_nothing_else_is() {
+    let t = Tmp::new("stale");
+    let dest = t.0.join("out");
+    let gone = 4_294_967_000u32; // no process has this number
+    let make = |name: &str, owner: Option<String>| {
+        let dir = t.0.join(name);
+        fs::create_dir_all(dir.join("half")).unwrap();
+        fs::write(dir.join("half/file"), b"x").unwrap();
+        if let Some(owner) = owner {
+            fs::write(dir.join(".pellicula-scratch"), owner).unwrap();
+        }
+        dir
+    };
+    let stale = make(
+        &format!(".out.{gone}.0.part"),
+        Some(format!("pellicula scratch folder of process {gone}\n")),
+    );
+    // not surely ours: no owner file, another text, another pid in the file, another name
+    let no_owner = make(&format!(".out.{gone}.1.part"), None);
+    let other_text = make(&format!(".out.{gone}.2.part"), Some("something else\n".into()));
+    let other_pid = make(
+        &format!(".out.{gone}.3.part"),
+        Some(format!("pellicula scratch folder of process {}\n", gone - 1)),
+    );
+    let other_dest = make(
+        &format!(".other.{gone}.0.part"),
+        Some(format!("pellicula scratch folder of process {gone}\n")),
+    );
+    let not_a_scratch = make(
+        &format!(".out.{gone}.x.part"),
+        Some(format!("pellicula scratch folder of process {gone}\n")),
+    );
+    let file_like = t.0.join(format!(".out.{gone}.4.part"));
+    fs::write(&file_like, b"a plain file").unwrap();
+    // a run that is alive keeps its folder
+    let live = container2::Scratch::beside(&dest).unwrap();
+    assert!(!stale.exists(), "the folder of the dead run is still there");
+    for kept in [&no_owner, &other_text, &other_pid, &other_dest, &not_a_scratch, &file_like] {
+        assert!(kept.exists(), "{} was removed but is not surely a leftover", kept.display());
+    }
+    let second = container2::Scratch::beside(&dest).unwrap();
+    assert!(live.path().exists() && second.path().exists());
+    let (first, again) = (live.path().to_owned(), second.path().to_owned());
+    drop((live, second));
+    assert!(!first.exists() && !again.exists());
+}

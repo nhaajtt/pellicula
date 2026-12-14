@@ -784,21 +784,85 @@ pub struct Cut {
 
 /// A folder for half-written files, next to a destination and not in it, so that no name of
 /// the video can meet one of its files. Removed when dropped, on every way out.
-pub struct Scratch(PathBuf);
+///
+/// A program that is killed cannot remove it. Every folder holds a file that says whose it
+/// is; the next run for the same destination removes a folder only if that file is there,
+/// says exactly what it should, and the process it names is gone ([`Scratch::clear_stale`]).
+pub struct Scratch {
+    dir: PathBuf,
+    /// Held open for as long as the process lives (on Windows without sharing).
+    owner: Option<File>,
+}
+
+const OWNER_FILE: &str = ".pellicula-scratch";
+
+fn owner_text(pid: u32) -> String {
+    format!("pellicula scratch folder of process {pid}\n")
+}
+
+/// The process id in the name `.NAME.PID.N.part`, if `name` is one for `dest_name`.
+fn scratch_pid(name: &str, dest_name: &str) -> Option<u32> {
+    let rest = name.strip_prefix('.')?.strip_prefix(dest_name)?.strip_prefix('.')?;
+    let rest = rest.strip_suffix(".part")?;
+    let (pid, n) = rest.split_once('.')?;
+    n.parse::<u32>().ok()?;
+    pid.parse().ok()
+}
+
+/// Whether the process `pid` may still be running, as far as can be told here. Unknown counts
+/// as running: nothing is removed on a guess.
+fn process_may_run(pid: u32, folder: &Path) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // the owner holds its marker file without sharing for as long as it lives
+        let _ = pid;
+        OpenOptions::new().read(true).share_mode(0).open(folder.join(OWNER_FILE)).is_err()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = folder;
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (pid, folder);
+        true
+    }
+}
 
 impl Scratch {
-    /// Make a new folder beside `dest` (same drive, so a file moves in by rename).
+    /// Make a new folder beside `dest` (same drive, so a file moves in by rename), after
+    /// removing the leftovers of earlier runs that were killed.
     ///
     /// # Errors
     ///
     /// The folder cannot be made.
     pub fn beside(dest: &Path) -> Result<Self, ArchiveError> {
+        Self::clear_stale(dest);
         let name =
             dest.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
         for n in 0..1000u32 {
             let dir = dest.with_file_name(format!(".{name}.{}.{n}.part", std::process::id()));
             match fs::create_dir(&dir) {
-                Ok(()) => return Ok(Self(dir)),
+                Ok(()) => {
+                    let mut options = OpenOptions::new();
+                    options.write(true).create_new(true);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::OpenOptionsExt;
+                        options.share_mode(0);
+                    }
+                    let mut owner =
+                        options.open(dir.join(OWNER_FILE)).map_err(io_at("cannot create", &dir))?;
+                    owner
+                        .write_all(owner_text(std::process::id()).as_bytes())
+                        .map_err(io_at("cannot write", &dir))?;
+                    return Ok(Self { dir, owner: Some(owner) });
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(io_at("cannot create", &dir)(e)),
             }
@@ -806,16 +870,43 @@ impl Scratch {
         Err(ArchiveError::Malformed("no free name for a scratch folder"))
     }
 
+    /// Remove the scratch folders that a killed run left beside `dest`. A folder goes only if
+    /// its name is `.NAME.PID.N.part`, it holds the owner file with exactly the text a run
+    /// writes for that PID, and that process is gone. Anything else stays.
+    pub fn clear_stale(dest: &Path) {
+        let name =
+            dest.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
+        let parent = match dest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let Ok(entries) = fs::read_dir(parent) else { return };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let Some(pid) = scratch_pid(&file_name, &name) else { continue };
+            let folder = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&folder) else { continue };
+            if !meta.is_dir() {
+                continue;
+            }
+            let says = fs::read_to_string(folder.join(OWNER_FILE)).unwrap_or_default();
+            if says == owner_text(pid) && !process_may_run(pid, &folder) {
+                let _ = fs::remove_dir_all(&folder);
+            }
+        }
+    }
+
     /// The folder.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.owner = None;
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -998,7 +1089,15 @@ pub fn salvage_seek<R: Read + Seek>(
     let mut dirs: Vec<(PathBuf, Meta)> = Vec::new();
     let (mut pos, mut counter) = (HEAD_LEN, 0u64);
     loop {
-        seek(input, pos)?;
+        // getting to the record may already run into the loss: the same as a lost head
+        match seek(input, pos) {
+            Ok(()) => {}
+            Err(ArchiveError::Io { source, .. }) if lost(&source).is_some() => {
+                found.lost_head = true;
+                break;
+            }
+            Err(err) => return Err(err),
+        }
         let mut r = BufReader::new(&mut *input);
         // the head of a record: a loss or the end of the data here ends the walk
         let head = (|| {

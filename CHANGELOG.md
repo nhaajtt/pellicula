@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Format 2: a program that is killed while it writes leaves nothing under a real
+  name that is not whole, and the next run for the same output removes the
+  scratch folder the killed one left (only one that names a process that is gone).
+  A video whose table is lost together with data frames now gives back the files
+  that are whole instead of stopping with an error.
+
 - Format 2: `decode --only` on a video that cannot be read by jumping (no usable
   index or length in its container) no longer refuses: it says so, reads the
   video once from the start and writes only the files asked for.
