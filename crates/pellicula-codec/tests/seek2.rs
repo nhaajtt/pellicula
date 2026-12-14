@@ -133,17 +133,37 @@ fn reference(
 }
 
 fn seeker(pool: &Rc<Vec<Vec<u8>>>, video: Video, info: &StreamInfo) -> (SeekSource<Mem>, Truth) {
+    seeker_off(pool, video, info, 0.0)
+}
+
+/// As `seeker`, but the time of the first body frame is `off` video frames wrong.
+fn seeker_off(
+    pool: &Rc<Vec<Vec<u8>>>,
+    video: Video,
+    info: &StreamInfo,
+    off: f64,
+) -> (SeekSource<Mem>, Truth) {
     let (truth, first, last) = reference(pool, &video, info);
     let total = video.len() as f64;
     let src = Mem { pool: pool.clone(), video: Rc::new(video) };
-    let a = Anchor { time: first.0 as f64 / FPS, seq: first.1 };
+    let a = Anchor { time: (first.0 as f64 + off) / FPS, seq: first.1 };
     let b = Anchor { time: last.0 as f64 / FPS, seq: last.1 };
     (SeekSource::new(src, info.clone(), a, b, FPS, total / FPS), truth)
 }
 
 fn check(name: &str, pool: &Rc<Vec<Vec<u8>>>, video: Video, info: &StreamInfo) -> (u64, u64) {
+    check_off(name, pool, video, info, 0.0)
+}
+
+fn check_off(
+    name: &str,
+    pool: &Rc<Vec<Vec<u8>>>,
+    video: Video,
+    info: &StreamInfo,
+    off: f64,
+) -> (u64, u64) {
     let total = video.len() as u64;
-    let (mut seek, truth) = seeker(pool, video, info);
+    let (mut seek, truth) = seeker_off(pool, video, info, off);
     // every sequence number of the stream, in an order that jumps about
     let t = info.plan().unwrap().total_frames();
     let mut order: Vec<u64> = (0..t).collect();
@@ -226,4 +246,28 @@ fn frames_next_to_each_other_cost_one_jump() {
         assert_eq!(seek.payload(seq).unwrap(), truth[&seq]);
     }
     assert_eq!(seek.stats(), after, "asking again must not read again");
+}
+
+/// `find_head` works out the number of the first body frame from a time (rounded, and for a
+/// re-encode at another frame rate or a variable frame rate it can be a frame or three out). A
+/// first anchor that is wrong by that much must change nothing: every frame is still found, and
+/// the cost stays within the same bound.
+#[test]
+fn a_first_frame_that_is_a_few_frames_out_harms_nothing() {
+    let (pool, video, info) = video(120);
+    let n = video.len();
+    let mut hole = video.clone();
+    hole.drain(n / 2..n / 2 + 40);
+    let cases: Vec<(&str, Video)> = vec![
+        ("clean", video.clone()),
+        ("hole", hole),
+        ("fps 25", video.iter().enumerate().filter(|(i, _)| i % 6 != 5).map(|(_, &f)| f).collect()),
+    ];
+    for off in [-3.0, -1.0, 1.0, 3.0] {
+        for (name, case) in &cases {
+            let label = format!("{name}, first frame {off:+} out");
+            let (read, total) = check_off(&label, &pool, case.clone(), &info, off);
+            assert!(read < total * 12, "{label}: read {read} video frames of {total}");
+        }
+    }
 }

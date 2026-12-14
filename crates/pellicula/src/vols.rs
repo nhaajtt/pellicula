@@ -420,3 +420,182 @@ impl<V: VideoAt> BodySource for Multi<V> {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::print_stdout,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions
+    )]
+
+    use std::process::{Command, Stdio};
+
+    use pellicula_codec::{Encoder2, Layout, Params2};
+
+    use super::*;
+    use crate::ffmpeg::VideoWriter;
+
+    const FFMPEG: &str = "ffmpeg";
+
+    fn have_ffmpeg() -> bool {
+        // the confinement starts this program again, and a test program cannot be started so
+        crate::sandbox::set_mode(crate::sandbox::Mode::Off);
+        let found = Command::new(FFMPEG).arg("-version").output().is_ok_and(|o| o.status.success());
+        assert!(
+            found || std::env::var_os("PELLICULA_REQUIRE_FFMPEG").is_none(),
+            "ffmpeg is required but was not found"
+        );
+        found
+    }
+
+    /// A volume as the program writes it: the leader, then 40 body frames shown 3 times each, at 30 fps.
+    fn write_source(path: &Path) {
+        let params = Params2 {
+            layout: Layout::from_profile(8).unwrap(),
+            k: 10,
+            m: 4,
+            depth: 3,
+            hold: 3,
+            volume: 0,
+            stream_id: [5; 8],
+        };
+        let bytes: Vec<u8> =
+            (0..40 * 3000_u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let mut encoder = Encoder2::new(&bytes[..], params).unwrap();
+        let mut writer = VideoWriter::create(OsStr::new(FFMPEG), path, 18, 30, Some(9)).unwrap();
+        for (luma, shown) in crate::cards::leader(30).unwrap() {
+            for _ in 0..shown {
+                writer.write(&luma).unwrap();
+            }
+        }
+        for _ in 0..40 {
+            let Some(luma) = encoder.next_frame().unwrap() else { break };
+            for _ in 0..3 {
+                writer.write(&luma).unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    /// Presentation times of the video frames, from the first, in seconds.
+    fn times(path: &Path) -> Vec<f64> {
+        let out = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pts_time"])
+            .args(["-of", "csv=p=0"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let mut t: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
+        t.sort_by(f64::total_cmp);
+        let first = t[0];
+        println!("  the first video frame is at {first:.3} s");
+        t.iter().map(|x| x - first).collect()
+    }
+
+    /// (what was said, what is true) of the first body frame of a re-encode of the source: its
+    /// number as `find_head` works it out, its number from a read of every frame, and the error
+    /// of the time the number gives, in video frames (the seeker places the frame by that time).
+    fn judge(dir: &Path, name: &str, filter: &str, extra: &[&str]) -> (i64, f64) {
+        let src = dir.join("source.mp4");
+        let out = dir.join(format!("{name}.mp4"));
+        let status = Command::new(FFMPEG)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(extra)
+            .arg("-i")
+            .arg(&src)
+            .args(["-vf", filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23"])
+            .args(["-pix_fmt", "yuv420p", "-fps_mode", "vfr"])
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{name}: ffmpeg");
+        let meter = Meter::new();
+        let ff = OsStr::new(FFMPEG);
+        let video = VideoReader::open(ff, &out).unwrap();
+        let truth = probe_head(Frames::new(video, None).take(HEAD_FRAMES)).unwrap();
+        let said = find_head(ff, &out, &meter).unwrap();
+        assert_eq!(said.header.sequence, truth.header.sequence, "{name}: another frame");
+        let (_, fps) = probe::timing(ff, &out).unwrap();
+        let t = times(&out);
+        let shown = said.index as f64 / fps;
+        let real = t[truth.index as usize];
+        let error = (shown - real) * fps;
+        let offset = said.index.cast_signed() - truth.index.cast_signed();
+        println!(
+            "{name}: first body frame is {} (said {}), {offset:+} frames; its time is {real:.3} s, \
+             the number gives {shown:.3} s: {error:+.2} frames at {fps:.3} fps",
+            truth.index, said.index
+        );
+        (offset, error)
+    }
+
+    fn run(label: &str, cases: &[(&str, &str, &[&str])]) {
+        if !have_ffmpeg() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("pellicula-head-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_source(&dir.join("source.mp4"));
+        let mut worst = 0.0f64;
+        let mut failures = Vec::new();
+        for (name, filter, extra) in cases {
+            let (offset, error) = judge(&dir, name, filter, extra);
+            worst = worst.max(error.abs());
+            // the number of frames is only a way to the time (it is out by one where the rate is
+            // not whole and by more where the rate varies); what the seeker uses is the time
+            if error.abs() > 3.0 {
+                failures.push(format!("{name}: {offset:+} frames, time {error:+.2} frames out"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        println!("worst time error {worst:.2} video frames");
+        assert!(failures.is_empty(), "more than 3 frames out: {failures:?}");
+    }
+
+    /// The number of the first body frame that `find_head` works out from a time is what the
+    /// seeker needs, to within the 3 frames it is shown to bear (tests/seek2.rs), after a re-encode
+    /// at other frame rates, with a start time that is not 0, and with a variable frame rate.
+    #[test]
+    fn the_first_body_frame_is_placed_within_three_frames() {
+        run(
+            "some",
+            &[
+                ("29.97", "fps=30000/1001", &[]),
+                ("start at 1.4 s", "null", &["-itsoffset", "1.4"]),
+                ("slower from 10 s", "setpts='if(gte(T,10),10/TB+(PTS-10/TB)*1.25,PTS)'", &[]),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "slow: thirteen re-encodes of a 33 s video; run before a release"]
+    fn the_first_body_frame_is_placed_within_three_frames_at_every_rate() {
+        run(
+            "every",
+            &[
+                ("24", "fps=24", &[]),
+                ("25", "fps=25", &[]),
+                ("30", "null", &[]),
+                ("50", "fps=50", &[]),
+                ("60", "fps=60", &[]),
+                ("23.976", "fps=24000/1001", &[]),
+                ("29.97", "fps=30000/1001", &[]),
+                ("59.94", "fps=60000/1001", &[]),
+                ("start at 1.4 s", "null", &["-itsoffset", "1.4"]),
+                ("start at 0.033 s, 25 fps", "fps=25", &["-itsoffset", "0.033"]),
+                ("slower from 10 s", "setpts='if(gte(T,10),10/TB+(PTS-10/TB)*1.25,PTS)'", &[]),
+                ("faster from 20 s", "setpts='if(gte(T,20),20/TB+(PTS-20/TB)*0.8,PTS)'", &[]),
+                ("slower from 26 s", "setpts='if(gte(T,26),26/TB+(PTS-26/TB)*1.5,PTS)'", &[]),
+            ],
+        );
+    }
+}

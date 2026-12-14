@@ -19,11 +19,14 @@
   the next pictures, followed by a plain-text description of the format drawn as
   pictures (`encode --no-leader` leaves them out). Together they last 25 seconds
   and a few seconds more. Measured with the safe setting on a 460 KB album (3 files):
-  the video grew from 3.80 MB to 4.94 MB and encoding took 1.7 s longer; the leader adds about 1 MB
-  whatever the size (a 20 MB file: 114.9 MB to 115.7 MB with a shorter first version of the cards).
+  the video grew from 3.80 MB to 4.94 MB and encoding took 1.7 s longer; the leader adds about 1.2 MB
+  whatever the size (a random 20 MB file at `safe`: 114.9 MB without the leader, 116.1 MB with the
+  25 seconds of cards and the description; `encode --no-leader` against the default).
   `list` and `decode --only` jump over the leader and read 72 and 54 video frames
   more than without it (426 against 354, 311 against 257); a full decode reads 897 more.
   A cut that removes the leader, part of it, or ends inside it loses nothing else.
+  The description says in plain words how many groups a stream shorter than one superblock has and what the
+  length of an `extra` field counts (still revision 1: no video has been released with the text).
 
 - Format 2: a program that is killed while it writes leaves nothing under a real
   name that is not whole, and the next run for the same output removes the

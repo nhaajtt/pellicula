@@ -122,6 +122,11 @@ r data frames come first, then the parity frames. The number of groups e:
   else:
       e = min(D, r)
 
+In plain words: a full superblock has D groups. Only a stream that is
+shorter than one full superblock has fewer, so that its few frames still
+share parity: about one group for every k data frames (c), made an odd
+number, and never more than D or than the r data frames it holds.
+
 The superblock holds e groups, numbered g = 0 to e-1. Group g has the
 data frames with superblock index g, g+e, g+2e, ... (all below r) in that
 order, ceil((r - g) / e) of them, and m parity frames: parity frame t
@@ -194,8 +199,11 @@ Every record:
   tag u8: 1 = directory, 2 = file
   if tag = 2: flags u8 (bit 0: the data is an LZ4 frame; other bits 0)
   path: u16 length, then that many bytes of UTF-8, parts joined by "/"
-  extra: u16 n, then n bytes of items (the u16 counts as part of "extra")
-         each item: kind u8, length u16, value. Kinds must increase.
+  extra: a u16 n, then n bytes of items. n counts the items only, not its
+         own 2 bytes; n = 0 means no items. The 2 bytes of n belong to the
+         extra when the table is compared with the records.
+         each item: kind u8, length u16 (of its value), value. Kinds must
+         increase.
          kind 1 (length 8): modification time, i64 seconds since 1970;
          kind 2 (length 0, files only): the file is executable;
          a wrong length for these two: refuse; kinds 128 and up: refuse (needs
