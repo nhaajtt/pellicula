@@ -102,6 +102,10 @@ jobs:
           cargo cyclonedx --format json --override-filename sbom
           cp crates/pellicula/sbom.json "dist/pellicula-$TAG.cdx.json"
           cp crates/pellicula-gui/sbom.json "dist/pellicula-gui-$TAG.cdx.json"
+          # The one-line installers are release assets too, so what people
+          # pipe into a shell is a published, checksummed file of one
+          # release, not whatever a branch holds today.
+          cp installer/install.ps1 installer/install.sh dist/
           cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       # Provenance needs a public repository on a free plan.
       - if: github.event.repository.visibility == 'public'

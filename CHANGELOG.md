@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Windows: FFmpeg now runs in an AppContainer. It cannot read your other
+  files, open a network connection or start another program.
+- `decode` no longer writes without a limit: by default it stops at the free
+  space of the output folder and says so before it starts. It also refuses
+  archives with more than 500,000 entries, and names Windows treats as
+  devices (including `COM1` written with a superscript digit) or that would
+  be too long to open later.
+- A passphrase file with a byte order mark or a Windows line ending (as
+  Notepad and PowerShell write them) now means the passphrase you typed.
+  Videos locked under the old reading still open.
+- `keygen` writes the key and its public file together or not at all, under a
+  temporary name only you can read (also on Windows), and `keygen -p` locks
+  the key file with a passphrase.
+- If one of several video volumes cannot be put in place, none is: files that
+  were there come back.
+- The installer commands now download the installer from the release, not
+  from the main branch, and the release lists it in SHA256SUMS.
+
 ## 0.6.0
 
 - One command installs everything: Pellicula, FFmpeg, yt-dlp and Deno, which

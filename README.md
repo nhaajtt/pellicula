@@ -24,11 +24,11 @@ Every command in the demo is really run by [the script that renders it](docs/dem
 One command installs Pellicula and everything it uses (FFmpeg, yt-dlp, Deno),
 puts it on your PATH and tries it out. On Windows, in PowerShell:
 
-    irm https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.ps1 | iex
+    irm https://github.com/nhaajtt/pellicula/releases/latest/download/install.ps1 | iex
 
 On Linux (x86-64) and macOS (Apple silicon, needs [Homebrew](https://brew.sh)):
 
-    curl -fsSL https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.sh | sh
+    curl -fsSL https://github.com/nhaajtt/pellicula/releases/latest/download/install.sh | sh
 
 Then type `pellicula`. Run the same command again to update, and
 `pellicula doctor` to see whether every part works.

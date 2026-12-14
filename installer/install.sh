@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install Pellicula and everything it uses on Linux or macOS, then try it out:
 #
-#   curl -fsSL https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.sh | sh
+#   curl -fsSL https://github.com/nhaajtt/pellicula/releases/latest/download/install.sh | sh
 #
 # Run from an unpacked release, it installs the programs beside it; otherwise
 # it downloads the latest release and checks it against SHA256SUMS. Programs

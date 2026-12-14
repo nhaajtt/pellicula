@@ -1,6 +1,6 @@
 # Install Pellicula and everything it uses on Windows, then try it out:
 #
-#   irm https://raw.githubusercontent.com/nhaajtt/pellicula/main/installer/install.ps1 | iex
+#   irm https://github.com/nhaajtt/pellicula/releases/latest/download/install.ps1 | iex
 #
 # Downloads the installer of the latest release, checks it against
 # SHA256SUMS and runs it for the current user. Needs no administrator.

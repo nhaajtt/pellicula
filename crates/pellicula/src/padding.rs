@@ -217,4 +217,45 @@ mod tests {
         doubled.extend_from_slice(&good);
         assert_eq!(opened(&doubled).unwrap_err().to_string(), "data after the padding");
     }
+
+    #[test]
+    fn mutated_streams_fail_politely_and_stay_bounded() {
+        let good = sealed(&noise(30_000));
+        let mut x = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let started = std::time::Instant::now();
+        for round in 0..3000 {
+            let mut stream = good.clone();
+            for _ in 0..=(next() % 4) {
+                let at = usize::try_from(next()).unwrap() % stream.len();
+                match next() % 4 {
+                    0 => stream[at] ^= 1 << (next() % 8),
+                    1 => stream[at] = u8::try_from(next() % 256).unwrap(),
+                    2 => stream.truncate(at),
+                    _ => stream.insert(at, u8::try_from(next() % 256).unwrap()),
+                }
+                if stream.is_empty() {
+                    stream.push(0);
+                }
+            }
+            // Never more than a few megabytes may come out of 40 kB going in.
+            let mut out = Vec::new();
+            let result = Unpadded::new(&stream[..]).take(16 << 20).read_to_end(&mut out);
+            assert!(out.len() < 16 << 20, "round {round}: unbounded output");
+            if result.is_ok() {
+                // Whatever is accepted is exactly what was stored.
+                assert!(
+                    out.is_empty() || out.len() == 30_000,
+                    "round {round}: {} bytes",
+                    out.len()
+                );
+            }
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    }
 }

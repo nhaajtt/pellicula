@@ -41,13 +41,13 @@ artifact.
 | A2 alters data | Authenticated encryption per chunk; chunk order and the end of the stream are authenticated, so truncation and reordering are detected. |
 | A2 causes partial output | Output is written next to the destination and moved into place only after the last chunk authenticates and the archive ends cleanly. |
 | A2 or A3 forges frame headers | Headers are outside the encryption and are treated as hints. A forged header can make decoding fail, never succeed with wrong data. |
-| A3 exploits the parsers | All parsing code is safe Rust (`unsafe` is forbidden workspace-wide) and lengths are bounded before allocation. The header, frame body (with and without trust hints), Reed-Solomon decoder and archive extractor are fuzzed on every push; the stream decoder is covered by property and end-to-end tests. |
-| A3 exploits the video decoder | FFmpeg runs as a separate process, is given paths that cannot be read as options or URLs, and may open only local files, two container families and five video codecs. On Linux and macOS it is also confined by the operating system (see below). |
+| A3 exploits the parsers | All parsing code is safe Rust (`unsafe` is forbidden in every crate but `pellicula-winbox`, which only starts a confined process) and lengths are bounded before allocation. The header, frame body (with and without trust hints), Reed-Solomon decoder and archive extractor are fuzzed on every push; the stream decoder is covered by property and end-to-end tests. |
+| A3 exploits the video decoder | FFmpeg runs as a separate process, is given paths that cannot be read as options or URLs, and may open only local files, two container families and five video codecs. On Linux, macOS and Windows it is also confined by the operating system (see below). |
 | A3 makes the passphrase check expensive | The scrypt cost read from a video is capped. |
-| A3 decompression bomb | LZ4 cannot expand by more than about 255 times, and `--max-size` bounds what is extracted. |
+| A3 decompression bomb | LZ4 cannot expand by more than about 255 times. `decode` writes at most the free space of the folder it writes into (less 64 MB) unless `--max-size` says otherwise, refuses archives of more than 500,000 entries or 64 MB of names, and refuses a path that would be too long to open later. |
 | A3 archive path tricks | The archive format has no links or absolute paths. Extraction goes into a directory that must not exist, refuses unsafe names, never overwrites, and never writes through a directory it did not create. |
 | A4 dependency compromise | Few dependencies, lock file enforced, advisory and licence checks on every push and daily, CI actions pinned by commit, releases with checksums and a bill of materials. |
-| Key exposure | Secrets are never accepted as command-line arguments or environment variables and never logged. Key files are created private and never overwritten. |
+| Key exposure | Secrets are never accepted as command-line arguments or environment variables and never logged. Key files are written under a temporary name readable by the user alone (mode 0600; on Windows the access list is cut to the user), and the key and its `.pub` file appear together or not at all; they are never overwritten. `keygen --passphrase` locks the key file with a passphrase (an age file; the `age` tool opens it too). |
 
 ## Confinement of FFmpeg
 
@@ -55,18 +55,25 @@ artifact.
 |---|---|---|---|
 | Linux 5.13+ | Landlock, applied by a helper just before it becomes FFmpeg | read system directories and the input video; overwrite the one output file | read anything else (home directories, keys, other videos); create, delete or change other files; open TCP connections (Linux 6.7+); signal or connect to processes outside (Linux 6.12+) |
 | macOS | `sandbox-exec` profile | read outside `/Users` and the input video; overwrite the one output file | read file contents under `/Users` other than the input; write anywhere else; use the network |
-| Windows | none | everything the user can | - |
+| Windows 10+ | AppContainer, started by a helper (`pellicula-winbox`; the helper is this program, started again) | read and run the folder FFmpeg is installed in, read the input video, overwrite the one output file, use the pipes it was given | read any other file of the user (unless a folder grants every application package), open a socket (even to this computer), start another program; it is also killed when the helper ends |
 
 `--sandbox auto` (the default) confines where it can. `--sandbox require`
 fails instead of running FFmpeg unconfined. CI runs every end-to-end test
 with `require` on Linux and macOS, and a test checks that a confined program
-cannot read or write a neighbouring file.
+cannot read or write a neighbouring file. On Windows the same is tested
+against a probe program: it cannot read a neighbouring file, write one,
+connect to a listening socket on this computer or start another program
+(`crates/pellicula-winbox/tests/confinement.rs`).
 
 ## Known gaps
 
-- **No sandbox on Windows.** A bug in one of the allowed decoders could be
-  exploited by a crafted video with the user's full rights. Decode untrusted
-  videos on Linux or macOS, or in a virtual machine.
+- **yt-dlp and Deno are not confined on any system yet.** `fetch` runs them
+  with the user's rights. Only `fetch` does, and only for an address the
+  person types.
+- **The Windows sandbox changes access lists for the time of a run.** The
+  container's identity is added to the FFmpeg folder, the input and the output
+  file, and taken away when FFmpeg ends. If the helper is killed in between,
+  a harmless entry for an identity that no longer exists stays behind.
 - **The sandbox has limits.** On Linux, UDP is not blocked, and kernels
   older than 6.7 do not block TCP. On macOS, files outside `/Users` stay
   readable and `sandbox-exec` is deprecated by Apple, though still shipped.

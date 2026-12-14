@@ -182,3 +182,127 @@ fn a_destroyed_frame_body_is_rebuilt_from_parity() {
     assert_eq!(out, data);
     assert_eq!((stats.bad_frames, stats.rebuilt_frames), (1, 1));
 }
+
+/// A simple deterministic generator for the fault tests.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+#[test]
+fn a_burst_of_lost_frames_up_to_the_parity_in_every_group_is_survived() {
+    let data = bytes(5 * DATA * payload_len() + 7, 21);
+    let frames = encode(&data, 2);
+    // Every group loses PARITY frames in a row, at a different place each time.
+    let mut dropped = Vec::new();
+    for (group, start) in (0..frames.len()).step_by(GROUP).enumerate() {
+        let size = GROUP.min(frames.len() - start);
+        let first = start + group % size.saturating_sub(PARITY - 1).max(1);
+        dropped.extend(first..(first + PARITY).min(start + size));
+    }
+    let kept = frames.iter().enumerate().filter(|(i, _)| !dropped.contains(i)).map(|(_, f)| f);
+    let (out, stats) = decode(kept).unwrap();
+    assert_eq!(out, data);
+    assert!(stats.rebuilt_frames > 0);
+}
+
+#[test]
+fn frames_in_any_order_and_repeated_any_number_of_times_decode_the_same() {
+    let data = bytes(4 * DATA * payload_len() + 33, 22);
+    let frames = encode(&data, 3);
+    let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+    for _ in 0..4 {
+        // Shuffle inside windows of three, so that a frame comes at most two
+        // places late, then repeat some frames up to three times. A frame
+        // that comes after the next group has begun is dropped, which the
+        // parity of its own group covers.
+        let mut order: Vec<usize> = (0..frames.len()).collect();
+        for window in order.chunks_mut(3) {
+            for i in (1..window.len()).rev() {
+                window.swap(i, rng.below(i + 1));
+            }
+        }
+        let mut played = Vec::new();
+        for &i in &order {
+            for _ in 0..=rng.below(3) {
+                played.push(&frames[i]);
+            }
+        }
+        let (out, _) = decode(played).unwrap();
+        assert_eq!(out, data);
+    }
+}
+
+#[test]
+fn a_frame_rate_change_that_repeats_or_drops_frames_changes_nothing() {
+    let data = bytes(6 * DATA * payload_len() + 5, 23);
+    let frames = encode(&data, 4);
+    // 30 -> 25 fps drops one frame in six; 25 -> 30 repeats one in five;
+    // 60 -> 30 keeps every second one of a stream shown twice (hold 2).
+    let drop_every_sixth: Vec<_> =
+        frames.iter().enumerate().filter(|(i, _)| i % 6 != 5).map(|(_, f)| f).collect();
+    // Dropping every sixth data-or-parity frame loses at most one per group.
+    let (out, _) = decode(drop_every_sixth).unwrap();
+    assert_eq!(out, data);
+    let repeat_every_fifth: Vec<_> =
+        frames.iter().enumerate().flat_map(|(i, f)| vec![f; 1 + usize::from(i % 5 == 4)]).collect();
+    assert_eq!(decode(repeat_every_fifth).unwrap().0, data);
+    let held_twice: Vec<_> = frames.iter().flat_map(|f| [f, f]).collect();
+    let halved: Vec<_> = held_twice.iter().step_by(2).copied().collect();
+    assert_eq!(decode(halved).unwrap().0, data);
+}
+
+#[test]
+fn damaged_frames_never_panic_or_hang_and_never_return_wrong_bytes() {
+    let data = bytes(3 * DATA * payload_len() + 9, 24);
+    let frames = encode(&data, 5);
+    let mut rng = Rng(0xDEAD_BEEF_0BAD_F00D);
+    let started = std::time::Instant::now();
+    for round in 0..40 {
+        let mut damaged: Vec<Vec<u8>> = frames.clone();
+        for frame in &mut damaged {
+            match rng.below(5) {
+                // Noise over a stretch of pixels.
+                0 => {
+                    let at = rng.below(FRAME_LEN - 5000);
+                    for p in &mut frame[at..at + 5000] {
+                        *p = rng.next() as u8;
+                    }
+                }
+                // A whole frame of grey, or of one random value.
+                1 => frame.fill(rng.next() as u8),
+                // A few flipped pixels.
+                2 => {
+                    for _ in 0..50 {
+                        let at = rng.below(FRAME_LEN);
+                        frame[at] = !frame[at];
+                    }
+                }
+                _ => {}
+            }
+        }
+        if round % 4 == 3 {
+            damaged.truncate(rng.below(damaged.len()));
+        }
+        let mut decoder = StreamDecoder::new(Vec::new());
+        let mut failed = false;
+        for frame in &damaged {
+            failed |= decoder.push_frame(frame).is_err();
+        }
+        if !failed {
+            if let Ok((out, _)) = decoder.finish() {
+                assert_eq!(out, data, "round {round}: wrong bytes accepted");
+            }
+        }
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(120), "{:?}", started.elapsed());
+}
