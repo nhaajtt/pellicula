@@ -732,3 +732,42 @@ fn a_hole_beyond_repair_gives_back_every_whole_file_and_names_the_rest() {
     }
     assert!(saw_damage >= 2, "only {saw_damage} windows hit files; the test shows nothing");
 }
+
+/// A video whose container gives no length (no index to jump by) is readable: `--only` says
+/// that it reads all of it once and gives exactly the file asked for.
+#[test]
+fn only_reads_the_whole_video_once_when_jumping_is_not_possible() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-only-fallback");
+    make_album(&s.0);
+    encode(&s.0, &["--depth", "3"]);
+    // Matroska written to a pipe has no cues and no duration
+    let piped = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i", "a.mp4", "-c", "copy"])
+        .args(["-f", "matroska", "pipe:1"])
+        .current_dir(&s.0)
+        .output()
+        .unwrap();
+    assert!(piped.status.success());
+    fs::write(s.0.join("pipe.mkv"), &piped.stdout).unwrap();
+    let got = pellicula(
+        &["decode", "pipe.mkv", "one", "-P", "pw.txt", "--only", "album/deep/text.txt"],
+        &s.0,
+    );
+    let err = String::from_utf8_lossy(&got.stderr).into_owned();
+    assert!(got.status.success(), "{err}");
+    assert!(err.contains("reading all of it once"), "it must say so: {err}");
+    assert_eq!(
+        fs::read(s.0.join("one/album/deep/text.txt")).unwrap(),
+        fs::read(s.0.join("album/deep/text.txt")).unwrap()
+    );
+    assert!(!s.0.join("one/album/a.bin").exists(), "only what was asked for is written");
+    // a name that is not in the video is still refused, and so is a wrong key
+    let bad = pellicula(&["decode", "pipe.mkv", "two", "-P", "pw.txt", "--only", "nope"], &s.0);
+    assert!(!bad.status.success() && !s.0.join("two").exists());
+    fs::write(s.0.join("wrong.txt"), "not the passphrase\n").unwrap();
+    let key = pellicula(&["decode", "a.mp4", "three", "-P", "wrong.txt", "--only", "album"], &s.0);
+    assert!(!key.status.success() && !s.0.join("three").exists());
+}

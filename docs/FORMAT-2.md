@@ -195,8 +195,11 @@ always correct, only slower. (An earlier text allowed 16 and a backward scan;
 a backward scan is never needed, because the pair before the wanted frame
 is always known.) `list` falls back to reading the video from the start
 when the table cannot be read by this route (the full decode is the reference
-answer); `--only` does not fall back, it refuses with the reason and the
-advice to decode without `--only`. A frame the search calls absent is
+answer); `--only` falls back the same way: it says on standard error that jumping
+did not work and why, reads the whole video once, and writes only what was asked
+for (a wrong key or a cancel does not fall back, it would fail the same). A video
+whose container has no usable index or length (a damaged index, Matroska written
+to a pipe) is therefore still read. A frame the search calls absent is
 rebuilt from its group like any lost frame, so a wrong "absent" costs
 reads, never bytes: what is written is authenticated by age. A sequence that is not in the video (a lost frame
 or a hole) is recognised when the neighbours on both sides are found and

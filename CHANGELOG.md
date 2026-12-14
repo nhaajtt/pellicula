@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Format 2: `decode --only` on a video that cannot be read by jumping (no usable
+  index or length in its container) no longer refuses: it says so, reads the
+  video once from the start and writes only the files asked for.
+
 - Format 2: when frames of a video are lost beyond repair, `decode` (and
   `decode --only`) now writes every file that is whole, names each damaged file
   with the time of the loss, does not write any part of a damaged file, ends

@@ -9,6 +9,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
+use std::io::Write as _;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -235,7 +236,15 @@ fn open_table<'m>(
     check_head: bool,
 ) -> Result<(StreamInfo, impl Read + Seek + use<'m>, Index, Vec<Entry>), Failure> {
     let (info, reader) = seek_reader(ffmpeg, input, meter)?;
-    let mut stream = open_stream_seekable(reader, identities).map_err(Failure::Fatal)?;
+    let mut stream = open_stream_seekable(reader, identities).map_err(|e| {
+        // a wrong key stays wrong when the whole video is read; anything else may be the seeking
+        let is_key = e.chain().any(|c| c.downcast_ref::<age::DecryptError>().is_some());
+        if is_key || crate::meter::is_cancelled(&e) {
+            Failure::Fatal(e)
+        } else {
+            Failure::Fallback(e)
+        }
+    })?;
     let fallback = |e| Failure::Fallback(explain(e));
     let total =
         stream.seek(SeekFrom::End(0)).map_err(|e| Failure::Fallback(anyhow::Error::new(e)))?;
@@ -430,6 +439,17 @@ fn extract_each(
     Ok(gave)
 }
 
+/// Jumping to the frames did not work (timing unknown, a damaged index, a table that cannot be
+/// reached this way): the video may still be readable from the start.
+#[derive(Debug)]
+struct SeekFailed;
+
+impl std::fmt::Display for SeekFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reading only part of the video did not work")
+    }
+}
+
 /// Nothing at all could be given back: no folder is made.
 #[derive(Debug)]
 struct NothingWhole;
@@ -503,10 +523,13 @@ fn recover_whole(
     let (info, mut stream, index, entries) = match table {
         Ok(found) => found,
         Err(failure) => {
+            let is_fallback = matches!(failure, Failure::Fallback(_));
             let error = failure.into_error();
             // the table itself is in the lost part: walk the records instead
             return if only.is_empty() && lost_frame(&error).is_some() {
                 walk_records(ffmpeg, input, output, identities, max_bytes, meter)
+            } else if is_fallback {
+                Err(error.context(SeekFailed))
             } else {
                 Err(error)
             };
@@ -697,10 +720,96 @@ pub(crate) fn decode_only(
 ) -> Result<Recovered> {
     let input = one_video(inputs)?;
     ensure!(!output.exists(), "{} already exists", output.display());
-    recover_whole(ffmpeg, input, output, only, identities, max_bytes, meter).context(
-        "reading only part of the video did not work; `decode` without `--only` reads all of it \
-         and is the reference",
-    )
+    match recover_whole(ffmpeg, input, output, only, identities, max_bytes, meter) {
+        Err(e) if e.downcast_ref::<SeekFailed>().is_some() => {
+            // jumping did not settle: one pass over the whole video, then only what was asked
+            let _ = writeln!(
+                io::stderr(),
+                "note: reading only part of this video did not work ({}); reading all of it once",
+                e.root_cause()
+            );
+            only_after_full_pass(ffmpeg, inputs, output, only, identities, max_bytes, meter)
+        }
+        other => other.context(
+            "reading only part of the video did not work; `decode` without `--only` reads all of \
+             it and is the reference",
+        ),
+    }
+}
+
+/// `--only` by the reference way: decode everything beside the output, keep what was asked.
+fn only_after_full_pass(
+    ffmpeg: &OsStr,
+    inputs: &[PathBuf],
+    output: &Path,
+    only: &[String],
+    identities: &[Box<dyn age::Identity>],
+    max_bytes: u64,
+    meter: &Meter,
+) -> Result<Recovered> {
+    let name =
+        output.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
+    let full = output.with_file_name(format!(".{name}.{}.full.part", std::process::id()));
+    ensure!(!full.exists(), "{} is in the way", full.display());
+    let result = (|| -> Result<Recovered> {
+        let mut found = decode(ffmpeg, inputs, &full, identities, max_bytes, meter)?;
+        let mut files = 0u64;
+        let mut bytes = 0u64;
+        into_place(output, |partial| {
+            fs::create_dir(partial)?;
+            for wanted in only {
+                let clean = wanted.replace('\\', "/");
+                let clean = clean.trim_start_matches("./").trim_end_matches('/').to_owned();
+                let from = clean.split('/').fold(full.clone(), |p, part| p.join(part));
+                let named_damaged = found
+                    .damaged
+                    .iter()
+                    .any(|d| d.path == clean || d.path.starts_with(&format!("{clean}/")));
+                if !from.exists() {
+                    ensure!(named_damaged, "{wanted} is not in the video (see `pellicula list`)");
+                    continue;
+                }
+                let to = clean.split('/').fold(partial.to_owned(), |p, part| p.join(part));
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::rename(&from, &to)
+                    .with_context(|| format!("cannot create {}", to.display()))?;
+                let (f, b) = count_files(&to);
+                files += f;
+                bytes += b;
+            }
+            Ok(())
+        })?;
+        found.damaged.retain(|d| {
+            only.iter().any(|w| {
+                let c = w.replace('\\', "/");
+                let c = c.trim_start_matches("./").trim_end_matches('/');
+                d.path == c || d.path.starts_with(&format!("{c}/"))
+            })
+        });
+        found.files = files;
+        found.bytes = bytes;
+        Ok(found)
+    })();
+    let _ = fs::remove_dir_all(&full);
+    result
+}
+
+/// Files and bytes under a path (a file counts as one).
+fn count_files(path: &Path) -> (u64, u64) {
+    let Ok(meta) = fs::metadata(path) else { return (0, 0) };
+    if meta.is_file() {
+        return (1, meta.len());
+    }
+    let mut total = (0, 0);
+    if let Ok(dir) = fs::read_dir(path) {
+        for entry in dir.flatten() {
+            let (f, b) = count_files(&entry.path());
+            total = (total.0 + f, total.1 + b);
+        }
+    }
+    total
 }
 
 /// Read every data frame of a format 2 video, repairing what can be repaired.
