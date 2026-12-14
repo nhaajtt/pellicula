@@ -19,8 +19,24 @@ use crate::sandbox::{self, Grant};
 const SIZE: &str = "1920x1080";
 /// Containers the decoder may open: MP4/MOV and Matroska/WebM.
 const FORMATS: &str = "mov,matroska";
-/// Video codecs the decoder may use.
-const CODECS: &str = "h264,hevc,vp8,vp9,av1";
+/// Video codecs and decoders FFmpeg may use. The whitelist is checked against
+/// the names of decoders as well as codecs, and the one that reads AV1 in
+/// software is `libdav1d` (or `libaom-av1`), not `av1`, which only does
+/// hardware; leaving them out made every AV1 video unreadable.
+pub(crate) const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,libaom-av1";
+
+/// Said when FFmpeg refuses a codec or cannot open its decoder.
+fn explain(said: &str) -> Option<&'static str> {
+    let lower = said.to_ascii_lowercase();
+    if lower.contains("not on whitelist") || lower.contains("error while opening decoder") {
+        Some(
+            "this FFmpeg cannot decode the video's codec; for AV1 it needs libdav1d or libaom \
+             (`pellicula doctor` shows which decoders it has)",
+        )
+    } else {
+        None
+    }
+}
 
 /// `file:` makes FFmpeg treat the rest as a plain path, whatever it looks like.
 fn file_url(path: &Path) -> OsString {
@@ -166,7 +182,8 @@ impl VideoReader {
         let status = self.child.wait().context("waiting for FFmpeg")?;
         let said = self.complaints.take().and_then(|t| t.join().ok()).unwrap_or_default();
         if !status.success() {
-            bail!("FFmpeg could not read the video ({status}): {}", said.trim());
+            let cause = explain(&said).map(|c| format!(" Cause: {c}.")).unwrap_or_default();
+            bail!("FFmpeg could not read the video ({status}): {}{cause}", said.trim());
         }
         Ok(())
     }
@@ -178,5 +195,41 @@ impl Drop for VideoReader {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[test]
+    fn every_decoder_ffmpeg_picks_for_a_listed_codec_is_allowed() {
+        // Skipped where there is no FFmpeg; the end-to-end test in tests/cli.rs
+        // decodes real files of each codec.
+        let Ok(out) =
+            std::process::Command::new("ffmpeg").args(["-hide_banner", "-decoders"]).output()
+        else {
+            return;
+        };
+        let listing = String::from_utf8_lossy(&out.stdout);
+        let allowed: Vec<&str> = CODECS.split(',').collect();
+        for (codec, software) in
+            [("h264", "h264"), ("hevc", "hevc"), ("vp8", "vp8"), ("vp9", "vp9")]
+        {
+            assert!(allowed.contains(&software), "{codec}");
+        }
+        // Whatever software decoder FFmpeg has for AV1 must be on the list.
+        for line in listing.lines().filter(|l| l.contains("(codec av1)")) {
+            let name = line.split_whitespace().nth(1).unwrap();
+            if name.starts_with("lib") {
+                assert!(allowed.contains(&name), "{name} is not allowed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_whitelist_refusal_names_its_cause() {
+        assert!(explain("Codec (libdav1d) not on whitelist").is_some());
+        assert!(explain("Invalid data found").is_none());
     }
 }

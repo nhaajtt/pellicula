@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1
+
+- Videos in AV1 can be read. Pellicula allowed FFmpeg only the codec name
+  `av1`, while the decoder FFmpeg uses for it is called `libdav1d`, so every
+  AV1 video was refused with "Error while opening decoder", whatever its
+  quality. If an earlier version refused your video, try it again.
+- When FFmpeg refuses a codec, the message names the cause, and `doctor` says
+  whether this FFmpeg can read AV1.
+- A test re-encodes a video as H.264, HEVC, VP9 and AV1 and reads each back.
+
 ## 0.6.0
 
 - One command installs everything: Pellicula, FFmpeg, yt-dlp and Deno, which
