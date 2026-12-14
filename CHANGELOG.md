@@ -2,13 +2,6 @@
 
 ## Unreleased
 
-- Videos a host re-encoded to AV1 can be read. FFmpeg's software AV1
-  decoders are named `libdav1d` and `libaom-av1`, which the codec whitelist
-  left out, so no AV1 video ever opened, however good. A test now reads real
-  H.264, HEVC, VP9 and AV1 files through the whole decode; the error names
-  this cause, and `pellicula doctor` says when FFmpeg has no software AV1
-  decoder.
-
 - Windows: FFmpeg now runs in an AppContainer. It cannot read your other
   files, open a network connection or start another program.
 - `decode` no longer writes without a limit: by default it stops at the free
@@ -43,6 +36,16 @@
   release).
 - The installer commands now download the installer from the release, not
   from the main branch, and the release lists it in SHA256SUMS.
+
+## 0.6.1
+
+- Videos in AV1 can be read. Pellicula allowed FFmpeg only the codec name
+  `av1`, while the decoder FFmpeg uses for it is called `libdav1d`, so every
+  AV1 video was refused with "Error while opening decoder", whatever its
+  quality. If an earlier version refused your video, try it again.
+- When FFmpeg refuses a codec, the message names the cause, and `doctor` says
+  whether this FFmpeg can read AV1.
+- A test re-encodes a video as H.264, HEVC, VP9 and AV1 and reads each back.
 
 ## 0.6.0
 

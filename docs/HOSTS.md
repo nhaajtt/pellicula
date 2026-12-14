@@ -143,6 +143,12 @@ What the table says, and does not:
   or VP9 do, so `pellicula fetch` still asks for anything but AV1 first.
   libaom was measured for `safe` and `balanced` only: it takes minutes per
   sample at higher rates.
+- Reading speed of the video itself, 329 frames of 1080p, whole file to
+  nowhere with FFmpeg 9.0.1 on one machine (2026-12-13): H.264 0.36 s,
+  AV1 with libdav1d 1.8 s (about 190 frames per second), AV1 with libaom 4.5 s
+  (about 73 frames per second). The FFmpeg the Windows installer brings has
+  only libaom, so that is what most Windows users read AV1 with; it is
+  slower but far above the 30 frames per second a video holds.
 - HEVC behaved like H.264 for the lower presets and failed after a second
   re-encode at `fast`.
 - One encoder per codec, ten-second samples and a local FFmpeg stand in for

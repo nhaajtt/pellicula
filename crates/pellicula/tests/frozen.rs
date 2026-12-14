@@ -1,7 +1,6 @@
-//! Videos made by version 0.6.0 must open with every later version.
+//! Videos made by versions 0.6.0 and 0.6.1 must open with every later version.
 //!
-//! The files in `tests/frozen` were written once by the released 0.6.0
-//! program and are never regenerated: if a change makes one of them stop
+//! The files in `tests/frozen` were written once by the released programs and are never regenerated: if a change makes one of them stop
 //! decoding, the change is wrong, not the file. Needs `ffmpeg`; see `cli.rs`
 //! for how a missing one is treated.
 
@@ -59,6 +58,10 @@ impl Drop for Scratch {
 }
 
 fn opens(video: &str, how: &[&str], name: &str) {
+    opens_saying(video, how, name, "hello from 0.6.0\n");
+}
+
+fn opens_saying(video: &str, how: &[&str], name: &str, hello: &str) {
     if !have_ffmpeg() {
         return;
     }
@@ -75,7 +78,7 @@ fn opens(video: &str, how: &[&str], name: &str) {
     let args: Vec<&std::ffi::OsStr> = args.iter().map(AsRef::as_ref).collect();
     let out = pellicula(&args, &scratch.0);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(fs::read(scratch.0.join("out/album/hello.txt")).unwrap(), b"hello from 0.6.0\n");
+    assert_eq!(fs::read(scratch.0.join("out/album/hello.txt")).unwrap(), hello.as_bytes());
     assert_eq!(fs::read(scratch.0.join("out/album/sub/data.bin")).unwrap(), data());
 }
 
@@ -93,4 +96,20 @@ fn a_video_locked_with_a_file_that_began_with_a_byte_order_mark_opens_both_ways(
 #[test]
 fn a_video_locked_to_a_key_by_0_6_0_opens() {
     opens("key.mp4", &["-i", "key.txt"], "frozen-key");
+}
+
+#[test]
+fn a_video_made_by_0_6_1_opens_with_a_passphrase_and_with_a_key() {
+    opens_saying(
+        "v061-pass.mp4",
+        &["-P", "passphrase.txt"],
+        "frozen-061-pass",
+        "hello from 0.6.1\n",
+    );
+    opens_saying("v061-key.mp4", &["-i", "v061-key.txt"], "frozen-061-key", "hello from 0.6.1\n");
+}
+
+#[test]
+fn a_0_6_1_video_re_encoded_to_av1_by_libaom_opens() {
+    opens_saying("v061-av1.mp4", &["-P", "passphrase.txt"], "frozen-061-av1", "hello from 0.6.1\n");
 }

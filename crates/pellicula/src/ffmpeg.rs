@@ -23,7 +23,7 @@ const FORMATS: &str = "mov,matroska";
 /// the names of decoders as well as codecs, and the one that reads AV1 in
 /// software is `libdav1d` (or `libaom-av1`), not `av1`, which only does
 /// hardware; leaving them out made every AV1 video unreadable.
-pub(crate) const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,libaom-av1,libvpx,libvpx-vp9";
+pub(crate) const CODECS: &str = "h264,hevc,vp8,vp9,av1,libdav1d,libaom-av1";
 
 /// Said when FFmpeg refuses a codec or cannot open its decoder.
 fn explain(said: &str) -> Option<&'static str> {

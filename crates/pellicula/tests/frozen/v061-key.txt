@@ -1,0 +1,3 @@
+# pellicula key, in age format
+# public key: age148st33gz5cvecfrt7757cxtjw7zszhz6umjyt9m9uvwc3ggfs4kswmhgxr
+AGE-SECRET-KEY-1VTLXH4LJN8Z2X04D6G4DMTDYZEYF7YFEH9EHVXMJ66RARDCNY2TQVWG20E
