@@ -505,3 +505,39 @@ fn enter_here(rules: &Rules, command: &[OsString]) -> Result<std::process::ExitC
         std::process::ExitCode::FAILURE
     })
 }
+
+/// What the downloader's macOS profile allows, tried on `sh`: it writes in
+/// its own folder and nowhere else, and cannot read the user's other files.
+/// The test folder is made under the checkout, which is under `/Users` on
+/// the macOS runners and on a Mac.
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn the_downloader_writes_in_its_folder_only_and_cannot_read_other_files() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-sandbox-test");
+        let _ = std::fs::remove_dir_all(&base);
+        let (room, other) = (base.join("room"), base.join("other"));
+        std::fs::create_dir_all(&room).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("secret.txt"), "secret\n").unwrap();
+        let run = |script: String| {
+            download_command(OsStr::new("/bin/sh"), &room, &[])
+                .unwrap()
+                .args(["-c", &script])
+                .status()
+                .unwrap()
+                .success()
+        };
+        let (room_s, other_s) = (room.display(), other.display());
+        assert!(run(format!("echo hi > '{room_s}/a'")));
+        assert!(room.join("a").is_file());
+        assert!(!run(format!("echo hi > '{other_s}/b'")));
+        assert!(!other.join("b").exists());
+        assert!(!run(format!("cat '{other_s}/secret.txt'")));
+        assert!(!run(format!("rm '{other_s}/secret.txt'")));
+        assert!(other.join("secret.txt").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

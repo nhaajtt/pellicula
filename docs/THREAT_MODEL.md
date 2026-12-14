@@ -68,9 +68,17 @@ connect to a listening socket on this computer or start another program
 
 ## Known gaps
 
-- **yt-dlp and Deno are not confined on any system yet.** `fetch` runs them
-  with the user's rights. Only `fetch` does, and only for an address the
-  person types.
+- **yt-dlp and Deno are confined, but the proof is thin.** `fetch` runs them
+  through the same helper as FFmpeg with the network allowed, writes allowed
+  in one folder made for the download, and reads allowed for the system and
+  the Deno folder. On Windows a test run of Deno 2.9.9 (downloaded into a folder of
+  its own, SHA-256 checked) with `--allow-all` inside the helper could not
+  read or list a neighbouring folder, write or overwrite a file there, list the
+  user profile or start `cmd.exe`, and could write in its folder and reach the
+  network; the same script outside the helper did all of it. yt-dlp itself was
+  not run under that probe, Linux and macOS were not run for Deno, and the
+  macOS check is a unit test that runs only in CI. Only `fetch` runs them, and
+  only for an address the person types.
 - **The Windows sandbox changes access lists for the time of a run.** The
   container's identity is added to the FFmpeg folder, the input and the output
   file, and taken away when FFmpeg ends. If the helper is killed in between,

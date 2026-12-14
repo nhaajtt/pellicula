@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Tests: a new test gives `verify` and `decode` hundreds of damaged, truncated
+  and hostile versions of a real video (flipped bytes, zeroed ranges, huge box
+  sizes, cut ends, inserted and swapped pieces) and requires an exit within a
+  minute without a panic, and either the exact data or nothing left behind.
+  A run of 300 under Linux with the address space capped at 8 GB: 242 came
+  back exactly, 58 were refused, none panicked or hung. The `stream` fuzz
+  target draws its frames once instead of on every run (6 to 15 runs a
+  second). A test checks the macOS sandbox on macOS.
 - `keygen` now makes a post-quantum hybrid key by default (age 0.13: ML-KEM-768
   with X25519). Its public key is a long line of about 1,950 characters, so
   `keygen` also writes it to the `.pub` file, which `-R` reads. Old keys and
