@@ -20,6 +20,17 @@ pub struct Spec<'a> {
     pub read: &'a [PathBuf],
     /// Existing files it may read and overwrite.
     pub write: &'a [PathBuf],
+    /// Folders it may read, with everything below them.
+    pub read_dirs: &'a [PathBuf],
+    /// Folders it may read and write, with everything below them.
+    pub write_dirs: &'a [PathBuf],
+    /// Whether it may use the network (the `internetClient` capability). It
+    /// still cannot reach other programs on this computer, and the folders
+    /// above are the only ones it can open.
+    pub network: bool,
+    /// How many processes it may have at once, itself included; one means
+    /// it may not start another program.
+    pub processes: u32,
     /// What it gets as standard input.
     pub stdin: BorrowedHandle<'a>,
     /// What it gets as standard output.
@@ -49,10 +60,24 @@ pub fn run(spec: &Spec<'_>) -> io::Result<u32> {
     for path in spec.write {
         grants.push(container.grant(path, "(R,W)")?);
     }
+    for path in spec.read_dirs {
+        grants.push(container.grant(path, "(OI)(CI)(RX)")?);
+    }
+    for path in spec.write_dirs {
+        grants.push(container.grant(path, "(OI)(CI)(F)")?);
+    }
     let handles =
         [spec.stdin.as_raw_handle(), spec.stdout.as_raw_handle(), spec.stderr.as_raw_handle()];
     let folder = spec.program.parent().unwrap_or(spec.program);
-    let code = sys::launch(container.profile(), spec.program, &command_line(spec), folder, handles);
+    let limits = sys::Limits { network: spec.network, processes: spec.processes.max(1) };
+    let code = sys::launch(
+        container.profile(),
+        spec.program,
+        &command_line(spec),
+        folder,
+        handles,
+        &limits,
+    );
     drop(grants);
     code
 }

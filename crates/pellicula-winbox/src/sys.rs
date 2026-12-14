@@ -13,11 +13,11 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, FALSE, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation, TRUE,
     WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSidToSidW};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
-use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -35,6 +35,18 @@ use windows_sys::Win32::System::Threading::{
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`: the program may not start
 /// another process.
 const NO_CHILD_PROCESSES: u32 = 1;
+/// `SE_GROUP_ENABLED`: the capability is switched on.
+const SE_GROUP_ENABLED: u32 = 4;
+/// The capability that lets a container use the network.
+const INTERNET_CLIENT: &str = "S-1-15-3-1";
+/// What a launch may do beyond reading and writing its files.
+pub(crate) struct Limits {
+    /// Give the container the `internetClient` capability.
+    pub(crate) network: bool,
+    /// Most processes alive at once, at least one.
+    pub(crate) processes: u32,
+}
+
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: i32 = i32::from_ne_bytes(0x8007_00B7_u32.to_ne_bytes());
 
@@ -146,16 +158,41 @@ fn sid_text(sid: PSID) -> io::Result<String> {
     result
 }
 
-/// Start `program` as the container in a job that allows one process and
-/// kills it when the job ends, wait for it and return its exit code.
+/// A capability identity from its text form, freed on drop.
+struct CapabilitySid(PSID);
+
+impl CapabilitySid {
+    fn parse(text: &str) -> io::Result<Self> {
+        let wide = wide(text);
+        let mut sid: PSID = null_mut();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; on success
+        // `sid` is memory that `Drop` releases with `LocalFree`.
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut sid) } == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(sid))
+    }
+}
+
+impl Drop for CapabilitySid {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `ConvertStringSidToSidW`, freed once, here.
+        unsafe { LocalFree(self.0 as HLOCAL) };
+    }
+}
+
+/// Start `program` as the container in a job that allows `limits.processes`
+/// processes and kills them when the job ends, wait for it and return its
+/// exit code.
 pub(crate) fn launch(
     profile: &Profile,
     program: &Path,
     command_line: &[u16],
     folder: &Path,
     std_handles: [RawHandle; 3],
+    limits: &Limits,
 ) -> io::Result<u32> {
-    let job = new_job()?;
+    let job = new_job(limits.processes)?;
     let inherit = inheritable(&std_handles)?;
 
     let mut bytes = 0usize;
@@ -174,13 +211,18 @@ pub(crate) fn launch(
     }
     let attributes = Attributes(list);
 
+    let internet = if limits.network { Some(CapabilitySid::parse(INTERNET_CLIENT)?) } else { None };
+    let mut granted = [SID_AND_ATTRIBUTES {
+        Sid: internet.as_ref().map_or(null_mut(), |sid| sid.0),
+        Attributes: SE_GROUP_ENABLED,
+    }];
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: profile.sid,
-        Capabilities: null_mut(),
-        CapabilityCount: 0,
+        Capabilities: if internet.is_some() { granted.as_mut_ptr() } else { null_mut() },
+        CapabilityCount: u32::from(internet.is_some()),
         Reserved: 0,
     };
-    let mut policy = NO_CHILD_PROCESSES;
+    let mut policy = if limits.processes > 1 { 0 } else { NO_CHILD_PROCESSES };
     let attribute = |id: u32, value: *const c_void, len: usize| -> io::Result<()> {
         // SAFETY: `list` was initialised above for three attributes; `value`
         // points at `len` bytes that stay alive until the process is
@@ -290,15 +332,15 @@ impl Drop for Attributes {
     }
 }
 
-/// A job that allows one process and kills what is in it when it ends.
-fn new_job() -> io::Result<Owned> {
+/// A job that allows `processes` processes and kills what is in it when it ends.
+fn new_job(processes: u32) -> io::Result<Owned> {
     // SAFETY: no security attributes or name: a private job object.
     let job = Owned::new(unsafe { CreateJobObjectW(null(), null()) })?;
     // SAFETY: an all-zero value is a valid, empty limit record.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.BasicLimitInformation.ActiveProcessLimit = processes;
     let size = u32::try_from(std::mem::size_of_val(&limits)).map_err(io::Error::other)?;
     // SAFETY: `limits` is a live record of exactly the size given, of the
     // kind named by the information class.

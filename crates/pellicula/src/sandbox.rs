@@ -92,6 +92,97 @@ pub(crate) fn command(program: &OsStr, grant: &Grant<'_>) -> Result<Command> {
     Ok(cmd)
 }
 
+/// A command that runs the downloader `program` (yt-dlp, and the Deno it
+/// starts) confined: it may use the network, write only inside `folder`,
+/// read the system and `read_dirs` (where Deno lives), and start the few
+/// processes it needs. It cannot read the user's other files.
+pub(crate) fn download_command(
+    program: &OsStr,
+    folder: &Path,
+    read_dirs: &[PathBuf],
+) -> Result<Command> {
+    let mut cmd = match mode() {
+        Mode::Off => Command::new(program),
+        mode => confined_download(program, folder, read_dirs, mode == Mode::Require)?,
+    };
+    quiet(&mut cmd);
+    Ok(cmd)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn confined_download(
+    program: &OsStr,
+    folder: &Path,
+    read_dirs: &[PathBuf],
+    require: bool,
+) -> Result<Command> {
+    let me = std::env::current_exe().context("cannot find this program to confine yt-dlp")?;
+    let mut cmd = Command::new(me);
+    cmd.arg("sandbox-exec");
+    if require {
+        cmd.arg("--require");
+    }
+    cmd.args(["--net", "--processes", "8", "--write-dir"]).arg(folder);
+    for dir in read_dirs {
+        cmd.arg("--read-dir").arg(dir);
+    }
+    cmd.arg("--").arg(program);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn confined_download(
+    program: &OsStr,
+    folder: &Path,
+    read_dirs: &[PathBuf],
+    require: bool,
+) -> Result<Command> {
+    use std::fmt::Write as _;
+
+    const TOOL: &str = "/usr/bin/sandbox-exec";
+    if !Path::new(TOOL).is_file() {
+        anyhow::ensure!(!require, "{TOOL} is missing, so yt-dlp cannot be confined");
+        return Ok(Command::new(program));
+    }
+    let quoted = |path: &Path| -> Result<String> {
+        let real = std::fs::canonicalize(path)
+            .with_context(|| format!("cannot find {}", path.display()))?;
+        let text = real.to_str().context("path is not valid Unicode")?;
+        Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+    };
+    // The network stays open; files outside the folder cannot be written and
+    // the user's folders cannot be read except what the program is made of.
+    let mut profile = format!(
+        "(version 1)(allow default)(deny file-write*)\
+         (allow file-write* (literal \"/dev/null\") (subpath {}))\
+         (deny file-read-data (subpath \"/Users\"))(allow file-read-data (subpath {}))",
+        quoted(folder)?,
+        quoted(folder)?
+    );
+    let own = Path::new(program).parent().filter(|p| !p.as_os_str().is_empty());
+    for dir in read_dirs.iter().map(PathBuf::as_path).chain(own) {
+        if let Ok(path) = quoted(dir) {
+            let _ = write!(profile, "(allow file-read-data (subpath {path}))");
+        }
+    }
+    let mut cmd = Command::new(TOOL);
+    cmd.arg("-p").arg(profile).arg(program);
+    Ok(cmd)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn confined_download(
+    program: &OsStr,
+    _folder: &Path,
+    _read_dirs: &[PathBuf],
+    require: bool,
+) -> Result<Command> {
+    if require {
+        bail!("this system offers no way to confine yt-dlp; run without --sandbox require");
+    }
+    Ok(Command::new(program))
+}
+
 /// Whether FFmpeg can be confined here. False if it cannot even be started.
 pub(crate) fn works(ffmpeg: &OsStr) -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
@@ -113,9 +204,35 @@ struct Helper {
     /// Existing file the program may overwrite.
     #[arg(long)]
     write: Vec<PathBuf>,
+    /// Folder the program may read, with everything below it.
+    #[arg(long)]
+    read_dir: Vec<PathBuf>,
+    /// Folder the program may read and write, with everything below it.
+    #[arg(long)]
+    write_dir: Vec<PathBuf>,
+    /// The program may use the network.
+    #[arg(long)]
+    net: bool,
+    /// Most processes the program may have at once (Windows).
+    #[arg(long, default_value_t = 1)]
+    processes: u32,
     /// Program and its arguments.
     #[arg(last = true, required = true)]
     command: Vec<OsString>,
+}
+
+/// What a confined program may do, as the helper applies it.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+struct Rules {
+    require: bool,
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
+    read_dirs: Vec<PathBuf>,
+    write_dirs: Vec<PathBuf>,
+    net: bool,
+    /// Only Windows limits the number of processes; Landlock does not.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    processes: u32,
 }
 
 /// Every program that runs jobs must call this first thing in `main`: when
@@ -135,7 +252,18 @@ pub fn helper() -> Option<std::process::ExitCode> {
         std::process::ExitCode::from(127)
     };
     Some(match <Helper as clap::Parser>::try_parse_from(std::iter::once(me).chain(args)) {
-        Ok(h) => enter(h.require, &h.read, &h.write, &h.command).unwrap_or_else(|e| report(&e)),
+        Ok(h) => {
+            let rules = Rules {
+                require: h.require,
+                read: h.read,
+                write: h.write,
+                read_dirs: h.read_dir,
+                write_dirs: h.write_dir,
+                net: h.net,
+                processes: h.processes,
+            };
+            enter(&rules, &h.command).unwrap_or_else(|e| report(&e))
+        }
         Err(e) => report(&e),
     })
 }
@@ -199,22 +327,15 @@ fn confined(program: &OsStr, _grant: &Grant<'_>, require: bool) -> Result<Comman
 
 /// Run `command` confined and exit with its status. This is what the hidden
 /// `sandbox-exec` subcommand does; on Linux it never returns on success.
-fn enter(
-    require: bool,
-    read: &[PathBuf],
-    write: &[PathBuf],
-    command: &[OsString],
-) -> Result<std::process::ExitCode> {
-    enter_here(require, read, write, command)
+fn enter(rules: &Rules, command: &[OsString]) -> Result<std::process::ExitCode> {
+    enter_here(rules, command)
 }
 
 #[cfg(target_os = "linux")]
-fn enter_here(
-    require: bool,
-    read: &[PathBuf],
-    write: &[PathBuf],
-    command: &[OsString],
-) -> Result<std::process::ExitCode> {
+#[allow(clippy::items_after_statements)]
+fn enter_here(rules: &Rules, command: &[OsString]) -> Result<std::process::ExitCode> {
+    let Rules { require, read, write, .. } = rules;
+    let require = *require;
     use std::os::unix::process::CommandExt;
 
     use landlock::{
@@ -247,21 +368,29 @@ fn enter_here(
     let (program, args) = command.split_first().context("no program to run")?;
     let program = locate(program);
     let mut places: Vec<PathBuf> = SYSTEM.iter().map(PathBuf::from).collect();
+    places.extend(rules.read_dirs.iter().cloned());
+    if rules.net {
+        // Names and certificates: resolv.conf, hosts, nsswitch.conf, ssl.
+        places.push(PathBuf::from("/etc"));
+    }
     places.extend(program.parent().map(Path::to_owned));
     places
         .extend(std::fs::canonicalize(&program).ok().and_then(|p| p.parent().map(Path::to_owned)));
 
     let abi = ABI::V6;
     let file = AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::Truncate;
-    let status = Ruleset::default()
-        .handle_access(AccessFs::from_all(abi))?
-        .handle_access(AccessNet::from_all(abi))?
+    let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(abi))?;
+    if !rules.net {
+        ruleset = ruleset.handle_access(AccessNet::from_all(abi))?;
+    }
+    let status = ruleset
         .scope(Scope::from_all(abi))?
         .create()?
         .add_rules(path_beneath_rules(&places, AccessFs::from_read(abi)))?
         .add_rules(path_beneath_rules(DEVICES, AccessFs::ReadFile | AccessFs::WriteFile))?
         .add_rules(path_beneath_rules(read, AccessFs::ReadFile))?
         .add_rules(path_beneath_rules(write, file))?
+        .add_rules(path_beneath_rules(&rules.write_dirs, AccessFs::from_all(abi)))?
         .restrict_self()
         .context("cannot apply Landlock rules")?;
     anyhow::ensure!(
@@ -288,12 +417,10 @@ fn locate(program: &OsStr) -> PathBuf {
 
 /// Run `command` in an AppContainer and return its exit code.
 #[cfg(windows)]
-fn enter_here(
-    require: bool,
-    read: &[PathBuf],
-    write: &[PathBuf],
-    command: &[OsString],
-) -> Result<std::process::ExitCode> {
+#[allow(clippy::items_after_statements)]
+fn enter_here(rules: &Rules, command: &[OsString]) -> Result<std::process::ExitCode> {
+    let Rules { require, read, write, .. } = rules;
+    let require = *require;
     use std::os::windows::io::AsHandle;
 
     let (program, args) = command.split_first().context("no program to run")?;
@@ -304,6 +431,10 @@ fn enter_here(
         args,
         read,
         write,
+        read_dirs: &rules.read_dirs,
+        write_dirs: &rules.write_dirs,
+        network: rules.net,
+        processes: rules.processes,
         stdin: stdin.as_handle(),
         stdout: stdout.as_handle(),
         stderr: stderr.as_handle(),
@@ -356,12 +487,10 @@ fn locate(program: &OsStr) -> Result<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn enter_here(
-    require: bool,
-    read: &[PathBuf],
-    write: &[PathBuf],
-    command: &[OsString],
-) -> Result<std::process::ExitCode> {
+#[allow(clippy::items_after_statements)]
+fn enter_here(rules: &Rules, command: &[OsString]) -> Result<std::process::ExitCode> {
+    let Rules { require, read, write, .. } = rules;
+    let require = *require;
     use anyhow::Context as _;
     let (program, args) = command.split_first().context("no program to run")?;
     let grant = match (read.first(), write.first()) {

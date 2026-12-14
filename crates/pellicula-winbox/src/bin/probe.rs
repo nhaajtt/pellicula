@@ -22,6 +22,10 @@ fn main() {
             },
             Err(e) => format!("write failed {e}"),
         },
+        ["create", path] => match std::fs::write(path, b"changed") {
+            Ok(()) => "write done".to_owned(),
+            Err(e) => format!("write failed {e}"),
+        },
         ["connect", address] => match address.parse::<SocketAddr>() {
             Ok(address) => match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
                 Ok(_) => "connected".to_owned(),

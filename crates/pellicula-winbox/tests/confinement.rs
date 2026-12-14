@@ -30,6 +30,24 @@ impl Drop for Dir {
 
 /// Run the probe confined with the given files; what it printed.
 fn probe(dir: &Dir, read: &[PathBuf], write: &[PathBuf], args: &[&str]) -> (u32, String) {
+    probe_with(dir, &Extra::default(), read, write, args)
+}
+
+/// What a downloader is given on top of single files.
+#[derive(Default)]
+struct Extra {
+    write_dirs: Vec<PathBuf>,
+    network: bool,
+    processes: u32,
+}
+
+fn probe_with(
+    dir: &Dir,
+    extra: &Extra,
+    read: &[PathBuf],
+    write: &[PathBuf],
+    args: &[&str],
+) -> (u32, String) {
     // The probe lives in a folder of its own: the folder it is in is opened
     // to it, and the build folder holds far more.
     let home = dir.0.join("bin");
@@ -48,6 +66,10 @@ fn probe(dir: &Dir, read: &[PathBuf], write: &[PathBuf], args: &[&str]) -> (u32,
         args: &args,
         read,
         write,
+        read_dirs: &[],
+        write_dirs: &extra.write_dirs,
+        network: extra.network,
+        processes: extra.processes.max(1),
         stdin: nothing.as_handle(),
         stdout: out.as_handle(),
         stderr: out.as_handle(),
@@ -109,4 +131,60 @@ fn the_program_cannot_start_another_program() {
     let cmd = format!("{root}\\System32\\cmd.exe");
     let (_, said) = probe(&dir, &[], &[], &["spawn", &cmd]);
     assert!(said.starts_with("spawn failed"), "{said}");
+}
+
+#[test]
+fn a_downloader_gets_one_folder_and_nothing_else_of_the_disk() {
+    let dir = Dir::new("folder");
+    let room = dir.0.join("room");
+    fs::create_dir_all(&room).unwrap();
+    let neighbour = dir.0.join("neighbour.txt");
+    fs::write(&neighbour, "secret").unwrap();
+    let extra = Extra { write_dirs: vec![room.clone()], ..Extra::default() };
+    let inside = room.join("made.txt");
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["create", s(&inside)]);
+    assert_eq!(said, "write done");
+    assert_eq!(fs::read_to_string(&inside).unwrap(), "changed");
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["read", s(&neighbour)]);
+    assert!(said.starts_with("read failed"), "{said}");
+    let outside = dir.0.join("made-outside.txt");
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["create", s(&outside)]);
+    assert!(said.starts_with("write failed"), "{said}");
+    assert!(!outside.exists());
+}
+
+#[test]
+fn a_downloader_may_start_the_few_programs_it_needs_and_no_more_than_allowed() {
+    let dir = Dir::new("children");
+    let root = std::env::var("SystemRoot").unwrap();
+    let cmd = format!("{root}\\System32\\cmd.exe");
+    let extra = Extra { processes: 4, ..Extra::default() };
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["spawn", &cmd]);
+    assert_eq!(said, "started another program");
+}
+
+#[test]
+fn only_a_program_given_the_network_can_reach_other_computers() {
+    let dir = Dir::new("internet");
+    let address = "1.1.1.1:443";
+    let reachable = std::net::TcpStream::connect_timeout(
+        &address.parse().unwrap(),
+        std::time::Duration::from_secs(3),
+    )
+    .is_ok();
+    if !reachable {
+        // No internet here: nothing to compare against.
+        assert!(std::env::var_os("PELLICULA_REQUIRE_NETWORK").is_none(), "no network");
+        return;
+    }
+    let (_, said) = probe(&dir, &[], &[], &["connect", address]);
+    assert!(said.starts_with("connect failed"), "{said}");
+    let extra = Extra { network: true, ..Extra::default() };
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["connect", address]);
+    assert_eq!(said, "connected");
+    // Other programs on this computer stay out of reach, network or not.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = listener.local_addr().unwrap().to_string();
+    let (_, said) = probe_with(&dir, &extra, &[], &[], &["connect", &local]);
+    assert!(said.starts_with("connect failed"), "{said}");
 }
