@@ -271,3 +271,41 @@ fn a_first_frame_that_is_a_few_frames_out_harms_nothing() {
         }
     }
 }
+
+/// Frames lost at random, one by one and in runs, 5 to 30 %: what is found is what a read from
+/// the start finds, whatever is lost (found by the random loss proof: a video with 28 % lost in
+/// runs had a frame called lost that a read from the start gives).
+#[test]
+fn frames_lost_at_random_are_found_as_a_read_from_the_start_finds_them() {
+    let (pool, video, info) = video(120);
+    let mut dark = pool.as_ref().clone();
+    dark.push(vec![16; dark[0].len()]);
+    let black = dark.len() - 1;
+    let dark_pool = Rc::new(dark);
+    let bodies = video.len() / HOLD as usize;
+    let mut x = 0x2468_ace1_u32;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    for case in 0..24 {
+        let mut lost = vec![false; bodies];
+        let want = bodies * (5 + next() as usize % 26) / 100;
+        while lost.iter().filter(|&&l| l).count() < want {
+            let run = if case % 2 == 0 { 1 } else { 2 + next() as usize % 6 };
+            let at = next() as usize % bodies;
+            for flag in lost.iter_mut().skip(at).take(run) {
+                *flag = true;
+            }
+        }
+        let mut worn = video.clone();
+        for (b, _) in lost.iter().enumerate().filter(|(_, l)| **l) {
+            worn[b * HOLD as usize..(b + 1) * HOLD as usize].iter_mut().for_each(|f| *f = black);
+        }
+        let name = format!("random loss {case}: {} of {bodies} frames", want);
+        let (read, total) = check(&name, &dark_pool, worn, &info);
+        assert!(read < total * 12, "{name}: read {read} video frames of {total}");
+    }
+}

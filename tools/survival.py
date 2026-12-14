@@ -59,7 +59,9 @@ def encoder_args(codec, setting, pass_no, log):
 def reencode(src, dst, codec, setting, height):
     log = Path(str(dst) + ".log")
     scale = ["-vf", f"scale=-2:{height}:flags=bicubic,format=yuv420p"]
-    common = ["ffmpeg", "-v", "error", "-y", "-i", src, *scale, "-an"]
+    # SURVIVAL_THREADS limits the cores FFmpeg uses (it takes all of them otherwise)
+    threads = ["-threads", os.environ["SURVIVAL_THREADS"]] if os.environ.get("SURVIVAL_THREADS") else []
+    common = ["ffmpeg", "-v", "error", "-y", *threads, "-i", src, *scale, "-an"]
     if codec != "h264":
         r = run([*common, *encoder_args(codec, setting, 0, log), dst])
         return r.returncode == 0
