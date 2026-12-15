@@ -1,0 +1,12 @@
+# Words that are real in this project and not misspellings. Each is named on its own;
+# no folder is left out of the check.
+[default.extend-words]
+# `trak`: a box of an MP4 file (tests/mutated_mp4.rs)
+trak = "trak"
+# `thay`: Vietnamese, "instead of" (a message of the wizard)
+thay = "thay"
+# `ublic`: matches "Public key" and "public key" in a line of program output (research scripts)
+ublic = "ublic"
+# `nd` and `thr`: short names of variables in the research scripts and the loss map
+nd = "nd"
+thr = "thr"
