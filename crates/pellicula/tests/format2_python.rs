@@ -1,5 +1,5 @@
 //! The Python reader (`reference/decode2.py`, written from the document alone) on format 2 videos
-//! of several interleave depths `D` (the program writes odd depths only): a stream shorter than one superblock (where
+//! of several interleave depths `D` (the program writes the depths 1, 7, 11 and 13 only): a stream shorter than one superblock (where
 //! the number of groups is a rule of its own) and a long one, whole and with a hole that the groups
 //! have to repair. The program and the Python reader must give back the same files.
 //! Needs `ffmpeg` and the reference Python (`PELLICULA_REFERENCE_PYTHON`); skipped without them
@@ -109,16 +109,16 @@ fn one(depth: u32, bytes: usize, hole: bool) {
 
 #[test]
 fn python_reads_a_short_depth_with_a_hole_repaired() {
-    one(3, 120_000, true);
+    one(7, 120_000, true);
 }
 
 #[test]
 fn python_reads_a_stream_shorter_than_one_superblock() {
-    // 80 KB is about 25 frames: fewer than the 50 of a full superblock at D = 5, k = 10
-    one(5, 80_000, false);
+    // 80 KB is about 25 frames: fewer than the 50 of a full superblock at D = 7, k = 10
+    one(7, 80_000, false);
 }
 
 #[test]
 fn python_reads_a_long_stream_at_a_deep_depth() {
-    one(7, 400_000, true);
+    one(13, 400_000, true);
 }

@@ -92,8 +92,8 @@ impl Header2 {
         if u16::from(self.k) + u16::from(self.m) > 255 {
             return Err(Header2Error::Invalid("group is larger than 255 frames"));
         }
-        if !(1..=16).contains(&self.depth) {
-            return Err(Header2Error::Invalid("depth must be 1 to 16"));
+        if !matches!(self.depth, 1 | 7 | 11 | 13) {
+            return Err(Header2Error::Invalid("depth must be 1, 7, 11 or 13"));
         }
         if !(1..=30).contains(&self.hold) {
             return Err(Header2Error::Invalid("hold must be 1 to 30"));
@@ -241,7 +241,7 @@ mod tests {
             sequence: 300,
             k: 223,
             m: 32,
-            depth: 8,
+            depth: 7,
             kind: Kind::Body,
             hold: 1,
             volume: 0,
@@ -262,12 +262,12 @@ mod tests {
         let enc = vector().encode().unwrap();
         assert_eq!(
             hex(&enc[..28]),
-            "504c02080102030405060708 0000012cdf200801010000 00075bcd15".replace(' ', "")
+            "504c02080102030405060708 0000012cdf200701010000 00075bcd15".replace(' ', "")
         );
-        assert_eq!(hex(&enc[28..32]), "cd7e7847");
+        assert_eq!(hex(&enc[28..32]), "f0df1cd0");
         assert_eq!(
             hex(&enc[32..]),
-            "54eca013f20825d1ea7a239528c17ce0b0d8a67cb477b7c1e6b83d42bbc41ad9"
+            "206bef96ffc67245e010c07872ec5b5ed6253901e54476ee51c8ecc723698cc5"
         );
         assert_eq!(Header2::decode(&enc, &[]).unwrap(), vector());
     }
@@ -319,6 +319,8 @@ mod tests {
             Header2 { k: 255, m: 1, ..vector() },
             Header2 { k: 223, m: 33, ..vector() },
             Header2 { depth: 0, ..vector() },
+            Header2 { depth: 2, ..vector() },
+            Header2 { depth: 8, ..vector() },
             Header2 { depth: 17, ..vector() },
             Header2 { hold: 0, ..vector() },
             Header2 { hold: 31, ..vector() },

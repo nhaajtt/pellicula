@@ -78,7 +78,7 @@ pub struct EncodeJob {
     pub force: bool,
     /// Format of the video: 1, or 2 (FORMAT-2.md).
     pub format: u8,
-    /// Format 2: groups per superblock, an odd number from 1 to 15.
+    /// Format 2: groups per superblock, 1, 7, 11 or 13.
     pub depth: u8,
     /// Format 2: store file modification times.
     pub times: bool,
@@ -278,7 +278,10 @@ fn draw2(
     stream_id: [u8; 8],
     meter: &Meter,
 ) -> Result<(u64, Summary)> {
-    ensure!(job.depth % 2 == 1 || job.depth == 0, "the depth of format 2 must be odd");
+    ensure!(
+        matches!(job.depth, 0 | 1 | 7 | 11 | 13),
+        "the depth of format 2 must be 1, 7, 11 or 13"
+    );
     let params = Params2 {
         layout: Layout::from_profile(job.cell).context("unsupported cell size")?,
         k: job.group_data,

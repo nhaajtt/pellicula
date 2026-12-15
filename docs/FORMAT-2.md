@@ -60,7 +60,7 @@ draws frames that the format 1 decoder reads, for all three profiles.
 | 12 | 4 | sequence: number of this body frame in video order, from 0 (not counting the leader or kind 2 frames) | same | |
 | 16 | 1 | `k`: data frames of a full group, 1 to 254 | 1 to 255 | |
 | 17 | 1 | `m`: parity frames per group, 1 to 254, `k + m` at most 255 | `k + m` at most 255 | the end of the stream is marked on parity frames, so `m` is at least 1 |
-| 18 | 1 | `D`: groups per superblock, 1 to 16 | flags | interleaving depth |
+| 18 | 1 | `D`: groups per superblock, 1, 7, 11 or 13 | flags | interleaving depth |
 | 19 | 1 | flags (below) | reserved, zero | |
 | 20 | 1 | `hold`: video frames each frame is shown for, 1 to 30 | not stored | lets a reader turn a frame number into a time without probing |
 | 21 | 2 | volume number from 0 | not stored | a lone volume says which it is; the file names count from 1 |
@@ -87,12 +87,15 @@ its length; `N = max(1, ceil(|S| / P))` data frames, data frame `n` holding
 **Superblocks.** The data frames are cut into superblocks of `Q`; the last may
 have fewer. Superblock `b` has `r = min(Q, N - bQ)` data frames and `e` groups, where
 
-* if the stream has no full superblock (`N < Q`): `c = ceil(r / k)` and
-  `e = min(D, r, c if c is odd else c + 1)`; one Reed-Solomon group that fits
-  in 255 frames already survives any `m` losses, so more groups than needed
-  only cost parity frames, and the number stays odd for the reason given under
-  Depth;
-* otherwise `e = min(D, r)`. A full superblock (`r = Q`) has `e = D`.
+* `r <= k`: `e = 1`; one Reed-Solomon group that fits in 255 frames already
+  survives any `m` losses, so more groups than needed only cost parity frames;
+* `r < 7`: `e = r`;
+* otherwise `e` is 7, 11 or 13, never a number with a factor of 2, 3 or 5,
+  because a site that drops every 10th or 15th frame (frame rates are made of
+  2, 3 and 5) would drop all of them from one group at `i mod e`: if the stream has a full
+  superblock (`N >= Q`), the largest of them that is at most `min(D, r)`
+  (a full superblock has `e = D`); if not (`N < Q`), the smallest of them that is
+  at least `c = ceil(r / k)` (the largest that fits if none).
 
 Its frames follow each other in the video as:
 
@@ -140,17 +143,19 @@ numbers from the layout code.
 | Setting | Format | 10 KB | 100 KB | 1 MB | 5 MB | 20 MB |
 |---|---|---|---|---|---|---|
 | fast | 1 | 1.1 s | 1.3 s | 3.6 s | 14.6 s | 57.3 s |
-| fast | 2 | 1.4 s | 1.6 s | 3.9 s | 16.0 s | 57.6 s |
+| fast | 2 | 1.4 s | 1.6 s | 3.9 s | 20.2 s | 57.6 s |
 | balanced | 1 | 1.2 s | 2.1 s | 12.1 s | 57.4 s | 228.4 s |
-| balanced | 2 | 1.5 s | 2.4 s | 13.5 s | 57.7 s | 235.1 s |
+| balanced | 2 | 1.5 s | 2.4 s | 17.8 s | 57.7 s | 235.1 s |
 | safe | 1 | 3.5 s | 6.2 s | 36.4 s | 172.1 s | 685.1 s |
-| safe | 2 | 4.4 s | 7.1 s | 40.5 s | 173.0 s | 705.2 s |
+| safe | 2 | 4.4 s | 7.1 s | 53.3 s | 173.0 s | 705.2 s |
 | max | 1 | 0.6 s | 0.7 s | 1.8 s | 7.3 s | 28.7 s |
-| max | 2 | 0.7 s | 0.8 s | 1.9 s | 8.0 s | 28.8 s |
+| max | 2 | 0.7 s | 0.8 s | 1.9 s | 10.1 s | 28.8 s |
 
 The difference is the header copy (9 frames times `hold`) and, from 2 to 4
-groups of one stream, one more group than format 1 needs when `c` is even. The
-rule before this one (`e = min(D, r)` for the last superblock) cost 9.1 s for
+groups of one stream (up to four more than format 1 needs, since 7 is the fewest
+that is safe), 7 groups of parity where format 1 has 2 to 6. The table before the
+change of the groups showed 16.0 s (5 MB, `fast`), 13.5 s (1 MB, `balanced`) and 40.5 s (1 MB,
+`safe`); the rule before that (`e = min(D, r)` for the last superblock) cost 9.1 s for
 100 KB at `fast`, 14.5 s for 1 MB and, at `safe`, 39.1 s and 66.1 s.
 
 **Why the data stays in file order.** Round-robin interleaving puts adjacent
@@ -245,7 +250,7 @@ lost.
 
 ### Depth
 
-`D` is chosen by the writer, 1 to 16; **the default is 11**. Why 11, from
+`D` is chosen by the writer and is 1, 7, 11 or 13; **the default is 11**. A writer refuses any other value and a reader refuses a header that has one. Why 11, from
 measurements (`research/format2/`; method in the README there):
 
 * **Bursts of lost frames in real re-encodes are short.** Loss maps of
@@ -260,8 +265,8 @@ measurements (`research/format2/`; method in the README there):
   times). Laying that pattern over groups of 255 frames, 9.9 % lost, the share
   of groups with more than `m = 32` frames lost is: D=1 2-4 %, D=2 42 %,
   D=4 31 %, D=6 19 %, D=8 11 %, D=12 12 %, but D=3, 5, 7, 9, 11, 13 3-4 %. A
-  writer therefore MUST NOT use an even depth; the header
-  allows any value so that a reader can read what an experiment wrote. The
+  writer therefore uses no even depth, and none that shares a factor with the frame
+  rates (2, 3, 5): of the depths up to 16 that leaves 1, 7, 11 and 13. The
   run-to-run spread of these shares is about 2 points. AV1
   (SVT-AV1, constant quality 63) lost every second frame (660 runs of length
   1 in 1 329); at any even depth those frames fall into the same groups.
@@ -291,25 +296,30 @@ measurements (`research/format2/`; method in the README there):
 * **Price.** Repairing one frame reads `k - 1` frames `D` apart: up to
   `D * k` = 2 453 frames (82 s at 30 fps, hold 1) instead of `k`.
 
-Writers SHOULD use 11, MAY use another odd value, MUST NOT use an even value
-for new files. Readers accept 1 to 16.
+Writers SHOULD use 11, MAY use 1, 7 or 13, and MUST NOT use any other value.
+Readers refuse any other value. The number of groups `e` of a superblock follows
+the same reasoning (4): it is 1, below 7, or one of 7, 11, 13. A site that changes
+the frame rate (60 to 30, 30 to 28, 25 to 24 and so on) drops frames at a regular
+distance, and with `e` of 5 or 9 or 15 a distance of 10 or 15 falls into the
+same group every time; `research`'s model of this (`groups-sim2`) found no change
+of 24, 25, 30, 48, 50 or 60 fps to any rate above the spare that loses a group, at 200 to
+6 000 data frames; the earlier rule lost groups at 300, 500, 800, 1 561 and 2 463
+frames. The price is up to four groups more parity for streams of 2 to 6 groups.
 
 ### Memory
 
 Reader: one superblock, `D * (k + m) * P` bytes: 37.5 MB at the default
 (`D` = 11, `k + m` = 255, profile 4, `P` = 13 376); 9.4 MB at profile 8 and
-1.9 MB at profile 16; at most 54.6 MB (`D` = 16). It reads the frames of a
+1.9 MB at profile 16; at most 44.3 MB (`D` = 13). It reads the frames of a
 superblock in order, repairs the groups that need it when the superblock is
 complete (all its parity frames have come), writes the data and releases the
-memory. Writer: it holds the parity accumulators of the open superblock,
-`D * m * P` = 4.7 MB; data frames are written as they are made, so after the
-first superblock it never holds one. The first superblock is the exception: how many
-groups it has depends on whether the stream is shorter than `Q` (4), which the writer
-learns only at the end, so it keeps the data frames of the first superblock (at most
-`D * k * P`, 37.5 MB at the default, profile 4) until it has either `Q` frames and
-more to come, when it builds the accumulators for `D` groups from them and lets them
-go, or the end of the stream, when it computes the parity for the groups the rule
-gives. Neither needs to know the length in advance.
+memory. Writer: it holds the data frames of the open superblock (at most
+`D * k * P`, 37.5 MB at the default, profile 4) until it is closed, because how many
+groups the last superblock has depends on whether the stream has a full superblock and
+how many frames the last one holds (4), which the writer learns only at the end; the
+data frames themselves are written as they are made. At the close it computes the parity
+of the `e` groups the rule gives (`e * m * P`, at most 4.7 MB at the default) and lets
+the frames go. Neither needs to know the length in advance.
 (Format 1 held one group: 3.4 MB at the default; the extra memory is the price
 of the depth.)
 
@@ -708,8 +718,8 @@ of at most 64 KiB that states, for a person with a computer and no Pellicula,
 how to read format 2: the header layout, the Reed-Solomon parameters, the frame
 picture, the grouping, the age file and the container grammar of this document
 in condensed form. It is the same bytes for every video of a given revision: no
-stream id, size, date or name goes into it. The text of this revision has 12 KB:
-19 + 19 frames, 3.8 s.
+stream id, size, date or name goes into it. The text of this revision has 13 118 bytes:
+20 + 20 frames, 4 s.
 
 Measured with a 25 782-byte text (39 + 39 frames, 7.8 s): all of it
 was read after 720p at 800 and 900 kbit/s and at 1.0, 1.5 and 2.5 Mbit/s, and
@@ -726,8 +736,8 @@ all were "no frame" and the control frames of version 1 were read
 (`f2/check_v2_skipped.py`).
 
 **Finding the first body frame without reading the leader.** The leader must
-not cost a reader that jumps (`list`, `--only`) the frames it holds (864 at 30 fps with the text of this
-revision: 750 of the cards and 114 of the description). A reader finds the start of the body
+not cost a reader that jumps (`list`, `--only`) the frames it holds (870 at 30 fps with the text of this
+revision: 750 of the cards and 120 of the description). A reader finds the start of the body
 this way, and each step may be wrong without any harm, because a frame that
 was passed over wrongly is found by the search of chapter 6 or rebuilt from its
 group:
@@ -801,7 +811,7 @@ and never as a crash; the parser has a fuzz target and the limits are tested.
 |---|---|---|
 | `version` | claim a future format | stops with the message of 2; guesses nothing |
 | `flags`, `kind` | set unknown bits | refuses the stream (low half), ignores (high half) |
-| `k`, `m`, `D` | ask for a huge group or superblock | `k + m` at most 255, `D` 1 to 16: at most 54.6 MB, set from the first accepted frame and checked on every later frame |
+| `k`, `m`, `D` | ask for a huge group or superblock | `k + m` at most 255, `D` 1, 7, 11 or 13: at most 44.3 MB, set from the first accepted frame and checked on every later frame |
 | `sequence` | repeat, skip or jump | a frame whose sequence disagrees with the layout is counted foreign; nothing is allocated by value of the sequence |
 | `hold`, `volume` | lie | only labels the time and the volume; a wrong value costs a probe |
 | stream length (u40) | claim up to 1 TiB | never allocated; checked against `ceil(len / P)`, `T` and the sequences of the FINAL frames; the decoder stops at the end of the video with "the video ends before the data does" |
@@ -833,28 +843,29 @@ version 1 modem reads (checked for profiles 4, 8 and 16 with the real decoder).
 Some, so that the layout is checkable from here:
 
 1. **Header** (profile 8, stream id `0102030405060708`, sequence 300, `k` 223,
-   `m` 32, `D` 8, flags 01, hold 1, volume 0, stream length 123 456 789):
+   `m` 32, `D` 7, flags 01, hold 1, volume 0, stream length 123 456 789):
    bytes 0 to 27 are
-   `504c 02 08 0102030405060708 0000012c df 20 08 01 01 0000 00075bcd15`,
-   then CRC-32C `cd7e7847`, then 32 parity bytes
-   `54eca013f20825d1ea7a239528c17ce0b0d8a67cb477b7c1e6b83d42bbc41ad9`.
+   `504c 02 08 0102030405060708 0000012c df 20 07 01 01 0000 00075bcd15`,
+   then CRC-32C `f0df1cd0`, then 32 parity bytes
+   `206bef96ffc67245e010c07872ec5b5ed6253901e54476ee51c8ecc723698cc5`.
 2. **Reed-Solomon**: 32 data bytes `00 01 .. 1f` give 32 parity bytes
    `f5709581 6f287272 8e21354b c5470fa6 e675cbed 02267309 1964a0bd e3fb0bb4`;
    the 9 bytes `313233343536373839` with 4 parity bytes give `6567c5f6`.
 3. **Group parity** (`m` = 2): frames `01020304`, `05060708`, `fafbfcfd` give
    `071c1d1e` and `f9e3e5ef`.
-4. **Frame order** for 11 data frames, `k` = 3, `m` = 2, `D` = 2, `P` = 4:
-   `d0 d1 d2 d3 d4 d5 p(0,g0,r0) p(0,g1,r0) p(0,g0,r1) p(0,g1,r1)`
-   `d6 d7 d8 d9 d10 p(1,g1,r0) p(1,g0,r0) p(1,g1,r1) p(1,g0,r1)` (5 data frames, so
-   the first parity frame, position 5, belongs to group 5 mod 2 = 1); group 0 of
-   superblock 0 is `d0 d2 d4`, group 1 is `d1 d3 d5`; superblock 1 has 5 data
-   frames and `e = 2` groups (`d6 d8 d10`, `d7 d9`).
-4b. **Odd depth, small streams** (`vectors.json`, `layout_d11`): `k` = 3, `m` = 2,
-   `D` = 11, so `Q` = 33. `N` = 10 (`N < Q`, `c` = 4): 5 groups, 20 frames;
-   `N` = 4 (`c` = 2): 3 groups, 10 frames; `N` = 33: 11 groups, 55 frames;
+4. **Frame order** for 25 data frames, `k` = 3, `m` = 2, `D` = 7, `P` = 4:
+   `d0 .. d20 p(0,g0,r0) .. p(0,g6,r0) p(0,g0,r1) .. p(0,g6,r1)` (superblock 0: 21 data
+   frames, 7 groups, 14 parity frames), then `d21 .. d24 p(1,g0,r0) p(1,g1,r0) p(1,g2,r0)
+   p(1,g3,r0) p(1,g0,r1) .. p(1,g3,r1)` (superblock 1: 4 data frames, `r` below 7, so
+   `e` = 4; the first parity frame, position 4, belongs to group 4 mod 4 = 0); group 0 of
+   superblock 0 is `d0 d7 d14`, group 1 is `d1 d8 d15`; each group of superblock 1 has
+   one data frame. Total 47 body frames.
+4b. **Depth 11, small streams** (`vectors.json`, `layout_d11`): `k` = 3, `m` = 2,
+   `D` = 11, so `Q` = 33. `N` = 10 (`N < Q`, `c` = 4): 7 groups, 24 frames;
+   `N` = 4 (`r < 7`): 4 groups, 12 frames; `N` = 33: 11 groups, 55 frames;
    `N` = 34: 11 groups, then 1 group of 1 frame (3 frames), 58 in all;
-   `N` = 43 = `Q + D - 1`: 11 groups, then 10 groups, 85 frames;
-   `N` = 44: 11 and 11, 88 frames.
+   `N` = 43 = `Q + D - 1`: 11 groups, then 7 groups, 79 frames;
+   `N` = 44: 11 and 11, 88 frames; `N` = 70: 11, 11, 4 groups, 122 frames.
 5. **Container**: a 704-byte plaintext with a directory (with a time), three
    files (one empty, one with a time, one with a negative time and the
    executable bit) and the table at offset 485, length 196, trailer

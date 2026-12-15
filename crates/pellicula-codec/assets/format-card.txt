@@ -83,7 +83,7 @@ bytes of Reed-Solomon parity (ignore the parity). Fields:
   12     4   sequence: this frame's number among the body frames, from 0
   16     1   k: data frames of a full group
   17     1   m: parity frames per group
-  18     1   D: groups per superblock (depth)
+  18     1   D: groups per superblock (depth): 1, 7, 11 or 13
   19     1   flags
   20     1   hold: video frames per frame (a hint)
   21     2   volume number, from 0 (a hint)
@@ -117,15 +117,18 @@ b (from 0) starts at sequence b * (Q + D*m). Its first data frame is the
 stream's data frame b*Q. Let r = min(Q, n - b*Q), the data frames in it.
 r data frames come first, then the parity frames. The number of groups e:
 
-  if n < Q (the whole stream is shorter than a full superblock):
-      c = ceil(r / k);  e = min(D, r, c if c is odd else c + 1)
-  else:
-      e = min(D, r)
+  if r <= k:  e = 1
+  else if r < 7:  e = r
+  else, F = the largest of 7, 11, 13 that is at most min(D, r), and
+      if n >= Q (the stream has a full superblock):  e = F
+      else:  c = ceil(r / k);  e = the smallest of 7, 11, 13 that is
+             at least c and at most F (F if there is none)
 
-In plain words: a full superblock has D groups. Only a stream that is
-shorter than one full superblock has fewer, so that its few frames still
-share parity: about one group for every k data frames (c), made an odd
-number, and never more than D or than the r data frames it holds.
+D is 1, 7, 11 or 13. In plain words: a full superblock has D groups.
+A shorter one has one group if its data frames fit in one (k), as many
+as it has frames if there are fewer than 7, else 7, 11 or 13: never a
+number with a factor of 2, 3 or 5, because a site that drops every
+10th or 15th frame would then take a whole group.
 
 The superblock holds e groups, numbered g = 0 to e-1. Group g has the
 data frames with superblock index g, g+e, g+2e, ... (all below r) in that

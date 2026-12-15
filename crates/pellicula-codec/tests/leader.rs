@@ -8,8 +8,8 @@ use pellicula_format::header2::Kind;
 
 /// The revision of the text this program writes: its length and its CRC-32C. A change of the
 /// text is a new revision (the number in its first line), and these two move with it.
-const REVISION_LEN: usize = 12_913;
-const REVISION_CRC: u32 = 0x06a3_a1fc;
+const REVISION_LEN: usize = 13_118;
+const REVISION_CRC: u32 = 0xee77_4e48;
 
 #[test]
 fn the_text_is_the_revision_this_program_knows() {
@@ -54,7 +54,7 @@ fn the_frames_are_leader_frames_that_a_stream_reader_passes_over() {
         stream_id: [7; 8],
         k: 10,
         m: 6,
-        depth: 3,
+        depth: 7,
         hold: 3,
         stream_len: 0,
         copy: Vec::new(),

@@ -93,7 +93,7 @@ fn read_all(
 
 #[test]
 fn every_length_round_trips_and_the_layout_matches_the_plan() {
-    let p = params(3, 2, 3);
+    let p = params(3, 2, 7);
     let payload = p.layout.payload_len();
     for len in (0..=(9 * payload * 3 + 40)).step_by(payload / 2 + 1).chain([
         0,
@@ -136,18 +136,18 @@ fn every_length_round_trips_and_the_layout_matches_the_plan() {
 
 #[test]
 fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
-    let p = params(4, 3, 3); // Q = 12, a cut of D*m = 9 frames
+    let p = params(4, 3, 7); // Q = 28, a cut of D*m = 21 frames
     let payload = p.layout.payload_len();
-    let bytes = data(12 * payload * 3 + 6 * payload + 100, 5); // the last superblock has 7 data frames and 3 groups
+    let bytes = data(28 * payload * 3 + 9 * payload + 100, 5); // the last superblock has 10 data frames and 7 groups
     let (headers, payloads) = write(&bytes, p);
     let info = info_of(p, &headers, &payloads, bytes.len() as u64);
     let bodies = body(&headers, &payloads);
     let plan = info.plan().unwrap();
     let span = (plan.q() + plan.depth() * plan.m()) as usize;
-    // cuts of 9 consecutive frames at the start, the middle and the end of full superblocks
-    for start in [0usize, 1, 5, span - 9, span, span + 4, 2 * span - 9 - 3, 2 * span + 2] {
+    // cuts of 21 consecutive frames at the start, the middle and the end of full superblocks
+    for start in [0usize, 1, 5, span - 21, span, span + 4, 2 * span - 21 - 3, 2 * span + 2] {
         let mut hurt = bodies.clone();
-        for f in hurt.iter_mut().skip(start).take(9) {
+        for f in hurt.iter_mut().skip(start).take(21) {
             *f = None;
         }
         for sequential in [false, true] {
@@ -160,7 +160,7 @@ fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
     }
     // one frame more than D*m in a row, inside a full superblock's data, is lost for good
     let mut hurt = bodies.clone();
-    for f in hurt.iter_mut().skip(span + 1).take(10) {
+    for f in hurt.iter_mut().skip(span + 1).take(22) {
         *f = None;
     }
     let err = read_all(info.clone(), hurt, false).unwrap_err();
@@ -169,10 +169,10 @@ fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<pellicula_codec::FrameLost>),
         "{err}"
     );
-    // the last superblock has 3 groups of m = 3 and r = 7, not a multiple of 3: the parity frames
-    // go on round robin from the data, so a hole of e*m = 9 frames is repaired wherever it lies
+    // the last superblock has 7 groups of m = 3 and r = 10, not a multiple of 7: the parity frames
+    // go on round robin from the data, so a hole of e*m = 21 frames is repaired wherever it lies
     let last = plan.superblock(plan.superblocks() - 1).unwrap();
-    assert_eq!((last.r, last.e), (7, 3));
+    assert_eq!((last.r, last.e), (10, 7));
     let len = (last.r + last.e * plan.m()) as usize;
     let hole = (last.e * plan.m()) as usize;
     for start in 0..=len - hole {
@@ -186,7 +186,7 @@ fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
             "hole of {hole} at {start}"
         );
     }
-    // and one frame more, from the first data frame on, costs one group 4 frames
+    // and one frame more, from the first data frame on, costs one group 4 frames (22 over 7 groups)
     let mut hurt = bodies;
     for f in hurt.iter_mut().skip(last.first_seq as usize).take(hole + 1) {
         *f = None;
@@ -196,15 +196,15 @@ fn losses_up_to_m_per_group_are_repaired_and_a_cut_of_d_times_m_frames_too() {
 
 #[test]
 fn the_header_copy_gives_back_the_start_and_only_the_start() {
-    let p = params(4, 3, 3);
+    let p = params(4, 3, 7);
     let payload = p.layout.payload_len();
-    let bytes = data(12 * payload * 2 + 100, 6);
+    let bytes = data(28 * payload * 2 + 100, 6);
     let (headers, payloads) = write(&bytes, p);
     let info = info_of(p, &headers, &payloads, bytes.len() as u64);
     assert_eq!(info.copy.len(), 1 + 8);
     let mut hurt = body(&headers, &payloads);
-    for f in hurt.iter_mut().take(40) {
-        *f = None; // the whole first superblock and more
+    for f in hurt.iter_mut().take(90) {
+        *f = None; // the whole first superblock and most of the second
     }
     // frame 0 comes back from the copy; frame 1 does not
     let mut r = Reader2::new(info.clone(), MemorySource::new(hurt.clone(), false)).unwrap();
@@ -216,15 +216,15 @@ fn the_header_copy_gives_back_the_start_and_only_the_start() {
     assert!(r.read_exact(&mut more).is_err());
     // reading past the hole still works: only the lost chunk is missing
     let mut r = Reader2::new(info, MemorySource::new(hurt, false)).unwrap();
-    r.seek(SeekFrom::Start(24 * payload as u64)).unwrap();
+    r.seek(SeekFrom::Start(56 * payload as u64)).unwrap();
     let mut rest = vec![0u8; 100];
     r.read_exact(&mut rest).unwrap();
-    assert_eq!(rest, bytes[24 * payload..24 * payload + 100]);
+    assert_eq!(rest, bytes[56 * payload..56 * payload + 100]);
 }
 
 #[test]
 fn random_access_reads_only_what_it_needs() {
-    let p = params(4, 3, 3);
+    let p = params(4, 3, 7);
     let payload = p.layout.payload_len();
     let bytes = data(12 * payload * 3, 7);
     let (headers, payloads) = write(&bytes, p);
@@ -239,7 +239,7 @@ fn random_access_reads_only_what_it_needs() {
 
 #[test]
 fn drawn_frames_read_back_through_the_modem_with_hold_and_loss() {
-    let mut p = params(3, 2, 3);
+    let mut p = params(3, 2, 7);
     p.hold = 2;
     let payload = p.layout.payload_len();
     let bytes = data(9 * payload + 300, 8); // two superblocks, the second short
@@ -253,7 +253,7 @@ fn drawn_frames_read_back_through_the_modem_with_hold_and_loss() {
     #[allow(clippy::unnecessary_to_owned)]
     let make = |video: &[Vec<u8>]| video.to_vec().into_iter().map(Ok::<_, std::io::Error>);
     let head = probe_head(make(&video)).unwrap().header;
-    assert_eq!((head.k, head.m, head.depth, head.hold), (3, 2, 3, 2));
+    assert_eq!((head.k, head.m, head.depth, head.hold), (3, 2, 7, 2));
     let tail = probe_tail(make(&video[video.len().saturating_sub(60)..]), &head);
     assert_eq!(tail.stream_len, Some(bytes.len() as u64));
     assert!(tail.copy.iter().all(Option::is_some));
@@ -286,9 +286,9 @@ fn drawn_frames_read_back_through_the_modem_with_hold_and_loss() {
 
 #[test]
 fn a_stream_with_its_end_cut_gives_its_start_and_rebuilds_full_superblocks() {
-    let p = params(3, 2, 3); // superblocks of 9 data frames and 6 parity frames: 15 frames each
+    let p = params(3, 2, 7); // superblocks of 21 data frames and 14 parity frames: 35 frames each
     let payload = p.layout.payload_len();
-    let bytes = data(30 * payload + 77, 9); // 31 data frames: 9, 9, 9 and 4
+    let bytes = data(50 * payload + 77, 9); // 51 data frames: 21, 21 and 9 (7 groups)
     let mut enc = Encoder2::new(&bytes[..], p).unwrap();
     let mut video: Vec<Vec<u8>> = Vec::new();
     while let Some(luma) = enc.next_frame().unwrap() {
@@ -311,30 +311,30 @@ fn a_stream_with_its_end_cut_gives_its_start_and_rebuilds_full_superblocks() {
         (out, s.stop())
     };
     // two whole superblocks
-    let (out, stop) = salvage(video[..30].to_vec());
-    assert_eq!((out.len(), stop.data_frames), (18 * payload, 18));
-    assert_eq!(out, bytes[..18 * payload]);
+    let (out, stop) = salvage(video[..70].to_vec());
+    assert_eq!((out.len(), stop.data_frames), (42 * payload, 42));
+    assert_eq!(out, bytes[..42 * payload]);
     // five data frames of the third, no parity yet
-    let (out, stop) = salvage(video[..35].to_vec());
-    assert_eq!(out, bytes[..23 * payload]);
-    assert_eq!(stop.data_frames, 23);
+    let (out, stop) = salvage(video[..75].to_vec());
+    assert_eq!(out, bytes[..47 * payload]);
+    assert_eq!(stop.data_frames, 47);
     // a data frame of the first lost: rebuilt from its group, because later frames show it was full
-    let mut v = video[..35].to_vec();
+    let mut v = video[..75].to_vec();
     v.remove(4);
     let (out, stop) = salvage(v);
-    assert_eq!(out, bytes[..23 * payload]);
+    assert_eq!(out, bytes[..47 * payload]);
     assert_eq!(stop.rebuilt, 1);
     // a data frame lost in the last superblock seen, which has no parity: the stream ends there
-    let mut v = video[..35].to_vec();
-    v.remove(33);
+    let mut v = video[..75].to_vec();
+    v.remove(73);
     let (out, _) = salvage(v);
-    assert_eq!(out, bytes[..21 * payload]);
+    assert_eq!(out, bytes[..45 * payload]);
     // into the short last superblock
-    let (out, _) = salvage(video[..47].to_vec());
-    assert_eq!(out, bytes[..29 * payload]);
+    let (out, _) = salvage(video[..72].to_vec());
+    assert_eq!(out, bytes[..44 * payload]);
     // more frames of one group lost than it has parity: it ends at the first data frame gone
-    let mut v = video[..35].to_vec();
-    for at in [7, 4, 1] {
+    let mut v = video[..75].to_vec();
+    for at in [15, 8, 1] {
         v.remove(at); // all three of group 1 of the first superblock, m = 2
     }
     let (out, _) = salvage(v);
@@ -344,36 +344,33 @@ fn a_stream_with_its_end_cut_gives_its_start_and_rebuilds_full_superblocks() {
 #[test]
 fn the_loss_map_names_lost_frames_and_the_data_no_group_can_rebuild() {
     use pellicula_format::layout2::Plan;
-    // k = 3, m = 2, D = 3: superblocks of 9 data and 6 parity frames; 20 data frames in all
-    let plan = Plan::new(3, 2, 3, 20).unwrap();
+    // k = 3, m = 2, D = 7: superblocks of 21 data and 14 parity frames; 30 data frames in all
+    let plan = Plan::new(3, 2, 7, 30).unwrap();
     let all = |_: u64| true;
     let clean = pellicula_codec::loss_map(&plan, all, 0);
     assert_eq!(
         (clean.body_frames, clean.lost.len(), clean.unrecoverable.len()),
         (plan.total_frames(), 0, 0)
     );
-    // two frames of one group lost: all rebuildable; seqs 0 and 3 are data frames 0 and 3 (group 0)
-    let two = pellicula_codec::loss_map(&plan, |s| s != 0 && s != 3, 0);
+    // two frames of one group lost: all rebuildable; seqs 0 and 7 are data frames 0 and 7 (group 0)
+    let two = pellicula_codec::loss_map(&plan, |s| s != 0 && s != 7, 0);
     assert_eq!(
         (two.lost.clone(), two.unrecoverable.len(), two.worst_group_missing),
-        (vec![0, 3], 0, 2)
+        (vec![0, 7], 0, 2)
     );
     // three in one group: its lost data frames cannot come back
-    let three = pellicula_codec::loss_map(&plan, |s| ![0, 3, 6].contains(&s), 0);
-    assert_eq!((three.unrecoverable.clone(), three.worst_group_missing), (vec![0, 3, 6], 3));
+    let three = pellicula_codec::loss_map(&plan, |s| ![0, 7, 14].contains(&s), 0);
+    assert_eq!((three.unrecoverable.clone(), three.worst_group_missing), (vec![0, 7, 14], 3));
     // the header copy supplies the first data frames
-    let rescued = pellicula_codec::loss_map(&plan, |s| ![0, 3, 6].contains(&s), 1);
-    assert_eq!(rescued.unrecoverable, vec![3, 6]);
-    // a lost parity frame costs no data while the group has enough left: data 0 and parity seq 9
-    let parity = pellicula_codec::loss_map(&plan, |s| ![0, 9].contains(&s), 0);
+    let rescued = pellicula_codec::loss_map(&plan, |s| ![0, 7, 14].contains(&s), 1);
+    assert_eq!(rescued.unrecoverable, vec![7, 14]);
+    // a lost parity frame costs no data while the group has enough left: data 0 and parity seq 21
+    let parity = pellicula_codec::loss_map(&plan, |s| ![0, 21].contains(&s), 0);
     assert_eq!(parity.unrecoverable, Vec::<u64>::new());
-    // a hole of D * m = 6 frames in a row loses nothing in full superblocks (the first 30 frames),
-    // and e * m = 4 in the last, which has 2 groups
-    for start in 0..plan.total_frames() - 3 {
-        if start == 29 {
-            continue; // 5 frames land in the last superblock, which rebuilds 4 in a row
-        }
-        let width = if start >= 30 { 4 } else { 6 };
+    // a hole of D * m = 14 frames in a row loses nothing in the full superblock (the first 35
+    // frames), nor in the last, which has 7 groups too
+    for start in 0..plan.total_frames() - 13 {
+        let width = 14;
         let hole = pellicula_codec::loss_map(&plan, |s| s < start || s >= start + width, 0);
         assert!(hole.unrecoverable.is_empty(), "hole at {start}: {:?}", hole.unrecoverable);
     }

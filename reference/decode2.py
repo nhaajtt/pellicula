@@ -137,6 +137,8 @@ def read_header(frame):
     kind = (flags >> 1) & 3
     if kind == 3 or profile not in PAYLOAD:
         raise SystemExit("unknown frame kind")
+    if depth not in (1, 7, 11, 13):
+        raise SystemExit("unknown group depth")
     threshold = (cells[~bits].mean() + cells[bits].mean()) / 2
     return dict(profile=profile, stream=stream, seq=seq, k=k, m=m, depth=depth, kind=kind,
                 length=length if flags & 1 else None), threshold
@@ -194,6 +196,22 @@ def read_video(paths):
 
 
 # ---------------------------------------------------------------- layout and repair (FORMAT-2.md 4)
+def group_count(r, n, k, depth):
+    """Groups of a superblock with r data frames in a stream of n (FORMAT-2.md 4): 1 when r <= k,
+    r when r < 7, else 7, 11 or 13: the largest that is at most min(depth, r) when the stream has a
+    full superblock, in a shorter one the smallest that is at least ceil(r / k) (the largest that fits
+    if none)."""
+    if r <= k:
+        return 1
+    if r < 7:
+        return r
+    fit = max(x for x in (7, 11, 13) if x <= min(depth, r))
+    if n >= depth * k:
+        return fit
+    c = -(-r // k)
+    return next((x for x in (7, 11, 13) if c <= x <= fit), fit)
+
+
 def stream_bytes(lock, length, body, copy):
     profile, _, k, m, depth = lock
     p = PAYLOAD[profile]
@@ -203,11 +221,7 @@ def stream_bytes(lock, length, body, copy):
     b = 0
     while b * q < n:
         first, r = b * q, min(q, n - b * q)
-        if n < q:
-            c = -(-r // k)
-            e = min(depth, r, c if c % 2 else c + 1)
-        else:
-            e = min(depth, r)
+        e = group_count(r, n, k, depth)
         start = b * (q + depth * m)
         for g in range(e):
             members = [first + g + j * e for j in range(-(-(r - g) // e))]

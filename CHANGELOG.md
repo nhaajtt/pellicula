@@ -34,6 +34,15 @@
   A video whose table is lost together with data frames now gives back the files
   that are whole instead of stopping with an error.
 
+- Format 2: the number of groups of a superblock is now 1, a number below 7, or 7, 11 or 13, and the
+  depth `D` is 1, 7, 11 or 13 (before: any odd number, and 5 or 9 for short streams). A site that
+  changes the frame rate drops every 10th or 15th frame; with 5 groups all of them fell into one group
+  (a 3 MB album at `balanced` came back whole in format 1 and not at all in format 2 at 30 to 28 and
+  30 to 27 fps). A model of the layout finds no change of 24, 25, 30, 48, 50 or 60 fps to any rate above
+  the spare that loses a group, at 200 to 6,000 data frames. The price: a stream of 224 to a few thousand
+  data frames has 7 groups of parity where it had 3 to 5 (1 MB at `balanced`: 17.8 s of video instead of
+  13.5 s). Videos made by the build before this one are not read: format 2 has not been released.
+
 - Format 2: when the last volume of a set is missing, the message says what to
   look for (the next video is not here, or the end of this one is cut off).
 

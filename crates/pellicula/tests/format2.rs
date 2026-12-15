@@ -53,7 +53,7 @@ fn a_format_2_video_lists_verifies_and_decodes_with_times() {
     }
     let s = Scratch::new("f2-roundtrip");
     make_album(&s.0);
-    encode(&s.0, &["--depth", "3"]);
+    encode(&s.0, &["--depth", "7"]);
     let listed = ok(&["list", "a.mp4", "-P", "pw.txt"], &s.0);
     assert!(listed.contains("album/deep/text.txt") && listed.contains("3 files"), "{listed}");
     let verified = ok(&["verify", "a.mp4"], &s.0);
@@ -87,7 +87,7 @@ fn survives_a_re_encode_and_a_cut_at_the_start() {
     }
     let s = Scratch::new("f2-damage");
     make_album(&s.0);
-    encode(&s.0, &["--depth", "3"]);
+    encode(&s.0, &["--depth", "7"]);
     // a re-encode at a bitrate the safe setting keeps
     ffmpeg(
         &["-i", "a.mp4", "-c:v", "libx264", "-b:v", "3M", "-pix_fmt", "yuv420p", "re.mp4"],
@@ -161,7 +161,7 @@ fn encode_set(dir: &Path) -> Vec<String> {
     let shared = common::shared("f2-set", |d| {
         let names = make_set(d);
         let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-        let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
+        let shape = ["--depth", "7", "--group-data", "5", "--group-parity", "3", "--no-leader"];
         ok(&[&args[..], &shape[..]].concat(), d);
         let _ = SET.set(names);
     });
@@ -340,7 +340,7 @@ fn a_video_that_cannot_be_read_ends_in_a_sentence_not_a_hang_or_a_panic() {
     }
     let s = Scratch::new("f2-unreadable");
     make_album(&s.0);
-    encode(&s.0, &["--depth", "3"]);
+    encode(&s.0, &["--depth", "7"]);
     fs::write(s.0.join("noise.mp4"), noise(300_000, 77)).unwrap();
     fs::write(s.0.join("empty.mp4"), b"").unwrap();
     ffmpeg(
@@ -731,7 +731,7 @@ fn only_reads_the_whole_video_once_when_jumping_is_not_possible() {
     }
     let s = Scratch::new("f2-only-fallback");
     make_album(&s.0);
-    encode(&s.0, &["--depth", "3"]);
+    encode(&s.0, &["--depth", "7"]);
     // Matroska written to a pipe has no cues and no duration
     let piped = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i", "a.mp4", "-c", "copy"])

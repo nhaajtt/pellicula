@@ -41,7 +41,7 @@ fn album(dir: &Path) -> Vec<(String, Vec<u8>)> {
 fn encode(dir: &Path, name: &str, extra: &[&str]) {
     let args = ["encode", "album", name, "-P", "pw.txt", "--format", "2", "-s", "safe"];
     ok(
-        &[&args[..], &["--depth", "3", "--group-data", "10", "--group-parity", "6"], extra]
+        &[&args[..], &["--depth", "7", "--group-data", "10", "--group-parity", "6"], extra]
             .concat(),
         dir,
     );

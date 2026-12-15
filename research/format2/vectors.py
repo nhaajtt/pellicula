@@ -3,16 +3,16 @@ from model import *
 V = {}
 sid = bytes.fromhex("0102030405060708")
 # 1. header
-h = header(8, sid, 300, 223, 32, 8, 0x01, 1, 0, 123456789)
-V["header"] = {"fields": {"version": 2, "profile": 8, "stream_id": sid.hex(), "sequence": 300, "k": 223, "m": 32, "depth": 8, "flags": 1, "hold": 1, "volume": 0, "stream_length": 123456789}, "raw28": h[:28].hex(), "crc32c": h[28:32].hex(), "rs_parity32": h[32:].hex(), "encoded64": h.hex()}
+h = header(8, sid, 300, 223, 32, 7, 0x01, 1, 0, 123456789)
+V["header"] = {"fields": {"version": 2, "profile": 8, "stream_id": sid.hex(), "sequence": 300, "k": 223, "m": 32, "depth": 7, "flags": 1, "hold": 1, "volume": 0, "stream_length": 123456789}, "raw28": h[:28].hex(), "crc32c": h[28:32].hex(), "rs_parity32": h[32:].hex(), "encoded64": h.hex()}
 # 2. reed-solomon
 V["reed_solomon"] = {"data": bytes(range(32)).hex(), "parity_32": rs_parity(bytes(range(32)), 32).hex(), "data2": b"123456789".hex(), "parity_4_of_data2": rs_parity(b"123456789", 4).hex()}
 # 3. frame table
-tab = frame_table(11, 3, 2, 2)
-V["frame_table"] = {"k": 3, "m": 2, "depth": 2, "data_frames": 11, "p": 4, "order": [("d%d" % t[1]) if t[0] == 'd' else "p(sb%d,g%d,row%d)" % (t[1], t[2], t[3]) for t in tab]}
-# 3b. odd depth 11, k = 3, m = 2, P = 4: N < Q, N = Q, N = Q + 1, N = Q + D - 1 (Q = 33)
+tab = frame_table(25, 3, 2, 7)
+V["frame_table"] = {"k": 3, "m": 2, "depth": 7, "data_frames": 25, "p": 4, "order": [("d%d" % t[1]) if t[0] == 'd' else "p(sb%d,g%d,row%d)" % (t[1], t[2], t[3]) for t in tab]}
+# 3b. depth 11, k = 3, m = 2, P = 4: N < Q, N = Q, N = Q + 1, N = Q + D - 1 (Q = 33)
 V["layout_d11"] = {"k": 3, "m": 2, "depth": 11, "Q": 33}
-for n in (1, 3, 4, 10, 33, 34, 43, 44):
+for n in (1, 3, 4, 10, 33, 34, 43, 44, 66, 70, 71):
     tab = frame_table(n, 3, 2, 11)
     starts, total = superblock_starts(n, 3, 2, 11)
     V["layout_d11"]["N=%d" % n] = {"groups_per_superblock": [groups_in(r, n, 3, 11) for _, _, r in starts], "total_frames": total, "superblock_starts": [[a, b, c] for a, b, c in starts],

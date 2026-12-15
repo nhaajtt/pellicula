@@ -65,15 +65,13 @@ def cells():
     for h, rates in ((1080, (2, 3.3, 5, 7, 9)), (720, (3.3, 5, 7, 9))):
         for r in rates:
             out[f"x264 {h}p {r} Mbit/s"] = codec("h264", h, r)
-    for to in (29, 28, 27, 26):
+    for to in range(29, 14, -1):  # every whole frame rate from 29 to 15 (the settings with 30 fps)
         out[f"30 to {to} fps"] = vf(f"fps={to}")
+    for to in (59, 50, 48, 45, 40, 30, 25, 24, 20, 15):  # the setting with 60 fps
+        out[f"60 to {to} fps"] = vf(f"fps={to}")
     out["scaled down to 720p and back"] = vf("scale=1280:720:flags=bicubic")
     out["scaled down to 540p and back"] = vf("scale=960:540:flags=bicubic")
     out["scaled up to 1440p"] = vf("scale=2560:1440:flags=bicubic")
-    out["30 to 25 fps"] = vf("fps=25")
-    out["30 to 24 fps"] = vf("fps=24")
-    out["30 to 15 fps"] = vf("fps=15")
-    out["60 to 30 fps"] = vf("fps=30")  # only for videos made at 60 fps
     for px in (2, 4, 8):
         out[f"cropped {px} px each side"] = vf(f"crop={1920 - 2 * px}:{1080 - 2 * px}:{px}:{px}")
     out["black bars top and bottom"] = vf("pad=1920:1200:0:60:black")
@@ -187,7 +185,8 @@ def main():
         for fmt in a.formats.split(","):
             for name, fn in cells().items():
                 if any(o in name for o in a.only.split(";")) and (preset, fmt, name) not in done:
-                    if name.startswith("60 to 30") and preset != "max":
+                    # the frame rate changes are written for the rate the setting is made at
+                    if name.startswith("60 to") != (preset == "max") and " fps" in name and " to " in name:
                         continue
                     jobs.append((pel, work, preset, fmt, name, fn, want, album_dir, a.encode_args.split(), a.seed))
     print(len(jobs), "cells to run", flush=True)

@@ -26,7 +26,7 @@ pub struct Params2 {
     pub k: u8,
     /// Parity frames per group, 1 to 254.
     pub m: u8,
-    /// Groups per superblock, 1 to 16. Writers use an odd value.
+    /// Groups per superblock: 1, 7, 11 or 13 (no other value shares no factor with the frame rates).
     pub depth: u8,
     /// Video frames each frame is shown for, 1 to 30.
     pub hold: u8,
@@ -96,10 +96,6 @@ impl Accumulators {
         }
     }
 
-    fn reset(&mut self) {
-        self.state.fill(0);
-    }
-
     /// Parity row `t` of group `g`.
     fn frame(&self, g: usize, t: usize) -> Vec<u8> {
         let base = g * self.payload * self.m;
@@ -111,9 +107,9 @@ impl Accumulators {
 
 /// Reads bytes and yields luma frames, in video order.
 ///
-/// Memory: the parity of the open superblock (`D * m * P` bytes), and, until
-/// it is known that the stream is longer than one superblock, that
-/// superblock's data frames (at most `D * k * P`).
+/// Memory: the data frames of the open superblock (at most `D * k * P`), which are held
+/// until it is closed because the number of its groups depends on how long the stream
+/// turns out to be, and then its parity (`e * m * P`).
 pub struct Encoder2<R> {
     reader: R,
     params: Params2,
@@ -128,8 +124,7 @@ pub struct Encoder2<R> {
     // the open superblock
     in_block: usize,
     block: u64,
-    held: Option<Vec<Vec<u8>>>,
-    acc: Option<Accumulators>,
+    held: Vec<Vec<u8>>,
     // header copy
     first: Vec<Vec<u8>>,
     head_len: Option<usize>,
@@ -178,8 +173,7 @@ impl<R: Read> Encoder2<R> {
             seq: 0,
             in_block: 0,
             block: 0,
-            held: Some(Vec::new()),
-            acc: None,
+            held: Vec::new(),
             first: Vec::new(),
             head_len: None,
             finished: false,
@@ -310,23 +304,8 @@ impl<R: Read> Encoder2<R> {
         self.data_frames += 1;
         self.remember_head(&payload);
 
-        let i = self.in_block;
         self.in_block += 1;
-        if let Some(held) = &mut self.held {
-            held.push(payload);
-        } else {
-            let g = i % usize::from(depth);
-            self.acc.as_mut().ok_or(Encode2Error::TooLong)?.add(g, &payload);
-        }
-        if self.held.as_ref().is_some_and(|h| h.len() == self.q) && !self.eof {
-            // More follows: the stream has a full superblock, so every group count is D.
-            let held = self.held.take().unwrap_or_default();
-            let mut acc = Accumulators::new(usize::from(m), self.payload, usize::from(depth))?;
-            for (i, frame) in held.iter().enumerate() {
-                acc.add(i % usize::from(depth), frame);
-            }
-            self.acc = Some(acc);
-        }
+        self.held.push(payload);
         if self.in_block == self.q || self.eof {
             self.close_block()?;
         }
@@ -356,26 +335,16 @@ impl<R: Read> Encoder2<R> {
         let (k, m, depth) = (self.params.k, self.params.m, self.params.depth);
         let last = self.eof;
         let r = self.in_block;
-        // groups of this superblock
-        let e = match &self.held {
-            Some(_) => {
-                // the whole stream is one superblock shorter than (or exactly) Q
-                let plan = Plan::new(k, m, depth, self.data_frames).ok_or(Encode2Error::TooLong)?;
-                usize::try_from(
-                    plan.groups_in(u64::try_from(r).map_err(|_| Encode2Error::TooLong)?),
-                )
-                .map_err(|_| Encode2Error::TooLong)?
-            }
-            None => r.min(usize::from(depth)),
-        };
-        if let Some(held) = self.held.take() {
-            let mut acc = Accumulators::new(usize::from(m), self.payload, e)?;
-            for (i, frame) in held.iter().enumerate() {
-                acc.add(i % e, frame);
-            }
-            self.acc = Some(acc);
+        // groups of this superblock: the rule of FORMAT-2.md, chapter 4, which needs to know whether
+        // the stream has a full superblock, so the frames are held until the superblock is closed
+        let plan = Plan::new(k, m, depth, self.data_frames).ok_or(Encode2Error::TooLong)?;
+        let e =
+            usize::try_from(plan.groups_in(u64::try_from(r).map_err(|_| Encode2Error::TooLong)?))
+                .map_err(|_| Encode2Error::TooLong)?;
+        let mut acc = Accumulators::new(usize::from(m), self.payload, e)?;
+        for (i, frame) in self.held.drain(..).enumerate() {
+            acc.add(i % e, &frame);
         }
-        let acc = self.acc.take().ok_or(Encode2Error::TooLong)?;
         let final_len = last.then_some(self.consumed);
         // parity frame j (position r + j) belongs to group (r + j) mod e, row j div e
         for pos in 0..e * usize::from(m) {
@@ -387,9 +356,6 @@ impl<R: Read> Encoder2<R> {
             self.copy_frames()?;
             self.finished = true;
         } else {
-            let mut acc = acc;
-            acc.reset();
-            self.acc = Some(acc);
             self.in_block = 0;
             self.block += 1;
         }

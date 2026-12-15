@@ -458,7 +458,7 @@ mod tests {
             layout: Layout::from_profile(8).unwrap(),
             k: 10,
             m: 4,
-            depth: 3,
+            depth: 7,
             hold: 3,
             volume: 0,
             stream_id: [5; 8],

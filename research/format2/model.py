@@ -51,13 +51,16 @@ P = {4: 13376, 8: 3341, 16: 665}
 def data_frames(stream_len, payload): return max(1, -(-stream_len // payload))
 
 def groups_in(r, n_data, k, depth):
-    """Number of groups e of a superblock with r data frames (FORMAT-2.md 4). A stream with no full
-    superblock (N < Q) uses the fewest odd number of groups that fit: c = ceil(r/k), one group per
-    255 frames is already enough for any m losses."""
-    if n_data < depth * k:
-        c = -(-r // k)
-        return min(depth, r, c if c % 2 else c + 1)
-    return min(depth, r)
+    """Number of groups e of a superblock with r data frames (FORMAT-2.md 4): 1 when r <= k, r when
+    r < 7, else one of 7, 11, 13 (no factor in common with a frame rate): the largest that is at most
+    min(D, r) when the stream has a full superblock, in a shorter stream (N < Q) the smallest that is
+    at least c = ceil(r/k) (the largest that fits if none)."""
+    if r <= k: return 1
+    if r < 7: return r
+    fit = max(x for x in (7, 11, 13) if x <= min(depth, r))
+    if n_data >= depth * k: return fit
+    c = -(-r // k)
+    return next((x for x in (7, 11, 13) if c <= x <= fit), fit)
 
 def frame_table(n_data, k, m, depth):
     """List over body frames in order: ('d', n) data frame n, or ('p', b, g, t) parity row t of group g

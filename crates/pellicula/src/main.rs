@@ -117,8 +117,8 @@ enum Command {
         /// (one file can be read without the rest; FORMAT-2.md).
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2), help_heading = help::ADVANCED)]
         format: u8,
-        /// Format 2: groups per superblock, an odd number from 1 to 15.
-        #[arg(long, default_value_t = 11, value_parser = clap::value_parser!(u8).range(1..=16), hide = true)]
+        /// Format 2: groups per superblock, 1, 7, 11 or 13.
+        #[arg(long, default_value_t = 11, value_parser = clap::value_parser!(u8).range(1..=13), hide = true)]
         depth: u8,
         /// Format 2: do not store file modification times.
         #[arg(long, help_heading = help::ADVANCED)]

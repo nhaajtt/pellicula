@@ -56,7 +56,7 @@ fn encode(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let shared = common::shared("kinds", |d| {
         make(d);
         let args = ["encode", "album", "a.mp4", "-P", "pw.txt", "--format", "2", "-s", "safe"];
-        let shape = ["--depth", "3", "--group-data", "10", "--group-parity", "6", "--no-leader"];
+        let shape = ["--depth", "7", "--group-data", "5", "--group-parity", "3", "--no-leader"];
         ok(&[&args[..], &shape[..]].concat(), d);
     });
     common::copy_dir(&shared, dir);

@@ -25,7 +25,7 @@ fn params() -> Params2 {
         layout: Layout::from_profile(16).unwrap(),
         k: 8,
         m: 2,
-        depth: 3,
+        depth: 7,
         hold: HOLD,
         volume: 0,
         stream_id: [9; 8],

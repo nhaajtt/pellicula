@@ -13,7 +13,7 @@ chapter 4, written again here) which files that leaves, and compares the files t
 gives back. A file that comes back is always compared byte for byte.
 
 Needs the Python of reference/requirements.txt, ffmpeg, and the program. Made-up files only.
-The shape of the groups is smaller than the default (k = 28, m = 4, depth 3: the same 12.5 %
+The shape of the groups is smaller than the default (k = 28, m = 4, depth 7: the same 12.5 %
 of parity) so that a case is a video of some seconds; `--default-shape` uses the default.
 """
 import argparse, hashlib, json, math, os, random, re, shutil, struct, subprocess, sys, time
@@ -32,6 +32,22 @@ def run(args, **kw):
     return subprocess.run([str(a) for a in args], capture_output=True, text=True, **kw)
 
 
+def group_count(r, n, k, depth):
+    """Groups of a superblock with r data frames in a stream of n (FORMAT-2.md 4): 1 when r <= k,
+    r when r < 7, else 7, 11 or 13: the largest that is at most min(depth, r) when the stream has a
+    full superblock, in a shorter one the smallest that is at least ceil(r / k) (the largest that fits
+    if none)."""
+    if r <= k:
+        return 1
+    if r < 7:
+        return r
+    fit = max(x for x in (7, 11, 13) if x <= min(depth, r))
+    if n >= depth * k:
+        return fit
+    c = -(-r // k)
+    return next((x for x in (7, 11, 13) if c <= x <= fit), fit)
+
+
 def groups(lock, n):
     """For each data frame x of n: the sequence numbers of the frames of its group (data then
     parity) and its own sequence number."""
@@ -41,11 +57,7 @@ def groups(lock, n):
     b = 0
     while b * q < n:
         first, r = b * q, min(q, n - b * q)
-        if n < q:
-            c = -(-r // k)
-            e = min(depth, r, c if c % 2 else c + 1)
-        else:
-            e = min(depth, r)
+        e = group_count(r, n, k, depth)
         start = b * (q + depth * m)
         for g in range(e):
             members = [first + g + j * e for j in range(-(-(r - g) // e))]
@@ -235,7 +247,7 @@ def main():
     root = album(work, a.preset, 7)
     want = tree(root)
     clean = work / f"clean-{a.preset}.mp4"
-    shape = [] if a.default_shape else ["--group-data", "28", "--group-parity", "4", "--depth", "3"]
+    shape = [] if a.default_shape else ["--group-data", "28", "--group-parity", "4", "--depth", "7"]
     r = run([pel, "--sandbox", "off", "encode", root, clean, "-P", work / "pw.txt", "-s", a.preset, "--format", "2",
              "--no-leader", "--force", *shape])
     if r.returncode:
