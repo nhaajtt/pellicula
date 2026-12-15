@@ -94,6 +94,8 @@ pub(crate) fn detect_any(ffmpeg: &OsStr, inputs: &[PathBuf], meter: &Meter) -> R
 struct Edges {
     /// Video frames before the first body frame, and its sequence number.
     first: (u64, u64),
+    /// Its time in seconds, where the probe worked it out (else the number over the frame rate).
+    first_time: Option<f64>,
     /// Seconds before the end where the last stretch began, video frames of that stretch
     /// before the last body frame, and its sequence number.
     last: Option<(f64, u64, u64)>,
@@ -157,6 +159,7 @@ fn probe(ffmpeg: &OsStr, set: &Set, meter: &Meter) -> Result<(StreamInfo, Vec<Ed
         let (tail, seconds) = probe_end(ffmpeg, &volume.path, &head, meter, is_last)?;
         edges.push(Edges {
             first: (volume.first_index, volume.first_seq()),
+            first_time: volume.first_time,
             last: tail.last_body.map(|(seq, index)| (seconds, index, seq)),
         });
         if is_last {
@@ -260,7 +263,8 @@ fn seek_reader<'m>(
         };
         #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
         let at = |index: u64| index as f64 / fps;
-        let first = Anchor { time: at(edge.first.0), seq: edge.first.1 };
+        let first =
+            Anchor { time: edge.first_time.unwrap_or_else(|| at(edge.first.0)), seq: edge.first.1 };
         let last = if let Some((seconds, index, seq)) = edge.last {
             Anchor { time: (duration - seconds).max(0.0) + at(index), seq }
         } else {
@@ -284,6 +288,7 @@ fn seek_reader<'m>(
                 probe_end(ffmpeg, &copy.path, &set.first().header, meter, false).ok()?;
             let edge = Edges {
                 first: (copy.first_index, copy.first_seq()),
+                first_time: copy.first_time,
                 last: tail.last_body.map(|(seq, index)| (seconds, index, seq)),
             };
             seeker(&copy.path, &edge, guess(i)).ok()

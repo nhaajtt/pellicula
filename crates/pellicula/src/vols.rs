@@ -131,10 +131,19 @@ fn glimpse_at(ffmpeg: &OsStr, path: &Path, start: f64, meter: &Meter) -> Option<
 /// tell where the pictures of the cards and the description end, and only the last stretch
 /// before the first body frame is read through. A video that was cut, or has no leader, or
 /// whose leader cannot be told from damage is read from its first frame, as before.
-pub(crate) fn find_head(ffmpeg: &OsStr, path: &Path, meter: &Meter) -> Option<Head> {
+///
+/// With the head comes the time of that frame where it is known: the frame was found a second or
+/// so after a place that was jumped to, and the time of that place plus the frames since is
+/// right whatever the frame rate did before (the number of the frame over the frame rate of the
+/// whole video is not, where the rate changes: a video slowed down in the middle of the leader).
+pub(crate) fn find_head(ffmpeg: &OsStr, path: &Path, meter: &Meter) -> Option<(Head, Option<f64>)> {
     let from_start = || {
         let video = VideoReader::open(ffmpeg, path).ok()?;
-        probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES))
+        let head = probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES))?;
+        // the number of the frame is exact, its time is not the number over the frame rate where
+        // the rate changed before it: the packets say
+        let time = probe::time_of_frame(ffmpeg, path, head.index);
+        Some((head, time))
     };
     let Some((duration, fps)) = probe::timing(ffmpeg, path).filter(|&(d, f)| d > 1.0 && f > 1.0)
     else {
@@ -187,7 +196,9 @@ pub(crate) fn find_head(ffmpeg: &OsStr, path: &Path, meter: &Meter) -> Option<He
     let found = probe_head(Frames::new(video, Some(meter)).take(HEAD_FRAMES))?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::as_conversions)]
     let skipped = skipped as u64;
-    Some(Head { index: found.index + skipped, ..found })
+    #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+    let time = lo + found.index as f64 / fps;
+    Some((Head { index: found.index + skipped, ..found }, Some(time)))
 }
 
 /// What the start of one video says about itself.
@@ -200,6 +211,8 @@ pub(crate) struct Volume {
     pub(crate) header: Header2,
     /// Video frames before it.
     pub(crate) first_index: u64,
+    /// Its time in seconds, where it was worked out from a place jumped to.
+    pub(crate) first_time: Option<f64>,
 }
 
 impl Volume {
@@ -255,11 +268,12 @@ impl Set {
         for path in inputs {
             let head = find_head(ffmpeg, path, meter);
             match head {
-                Some(h) => found.push(Volume {
+                Some((h, time)) => found.push(Volume {
                     path: path.clone(),
                     number: h.header.volume,
                     header: h.header,
                     first_index: h.index,
+                    first_time: time,
                 }),
                 None if inputs.len() == 1 => {
                     bail!("no frame of format 2 could be read at the start of the video")
@@ -521,11 +535,12 @@ mod tests {
         let ff = OsStr::new(FFMPEG);
         let video = VideoReader::open(ff, &out).unwrap();
         let truth = probe_head(Frames::new(video, None).take(HEAD_FRAMES)).unwrap();
-        let said = find_head(ff, &out, &meter).unwrap();
+        let (said, said_time) = find_head(ff, &out, &meter).unwrap();
         assert_eq!(said.header.sequence, truth.header.sequence, "{name}: another frame");
         let (_, fps) = probe::timing(ff, &out).unwrap();
         let t = times(&out);
-        let shown = said.index as f64 / fps;
+        // the time the seeker is given: the one worked out from the place jumped to, else the number over the rate
+        let shown = said_time.unwrap_or(said.index as f64 / fps);
         let real = t[truth.index as usize];
         let error = (shown - real) * fps;
         let offset = said.index.cast_signed() - truth.index.cast_signed();

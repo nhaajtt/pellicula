@@ -58,6 +58,38 @@ pub(crate) fn timing(ffmpeg: &OsStr, input: &Path) -> Option<(f64, f64)> {
     parse_timing(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The time in seconds of video frame number `index` (from 0, in the order shown), from the
+/// times of the packets of the first frames: no picture is decoded. Counted from the first frame.
+pub(crate) fn time_of_frame(ffmpeg: &OsStr, input: &Path, index: u64) -> Option<f64> {
+    let program = ffprobe_for(ffmpeg);
+    let mut cmd = sandbox::command(&program, &Grant::Read(input)).ok()?;
+    let mut url = OsString::from("file:");
+    url.push(std::path::absolute(input).unwrap_or_else(|_| input.to_owned()));
+    // some packets more than the frames wanted: a frame shown early can come later in the file
+    cmd.args(["-v", "error", "-protocol_whitelist", "file"])
+        .args(["-format_whitelist", "mov,matroska", "-select_streams", "v:0"])
+        .args(["-show_entries", "packet=pts_time", "-of", "csv=p=0"])
+        .arg("-read_intervals")
+        .arg(format!("%+#{}", index.checked_add(32)?))
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut times: Vec<f64> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<f64>().ok())
+        .filter(|t| t.is_finite())
+        .collect();
+    times.sort_by(f64::total_cmp);
+    let first = *times.first()?;
+    // the frames that are known to be all there: not the last few, whose neighbours may be missing
+    let at = usize::try_from(index).ok()?;
+    (at + 16 < times.len()).then(|| times[at] - first)
+}
+
 fn parse_timing(text: &str) -> Option<(f64, f64)> {
     let numbers = |key: &str| -> Vec<&str> {
         text.lines()
