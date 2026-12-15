@@ -525,7 +525,9 @@ mod macos_tests {
         // What was run and what came of it goes into the message of a failed check, so that a
         // runner where the profile does not hold shows how (the command line, the exit code, stderr).
         let run = |script: String| {
-            let mut cmd = download_command(OsStr::new("/bin/sh"), &room, &[]).unwrap();
+            // Not through `download_command`: other tests of this program set the process-wide mode
+            // to off, and then the command comes back unconfined (what CI showed).
+            let mut cmd = confined_download(OsStr::new("/bin/sh"), &room, &[], true).unwrap();
             cmd.args(["-c", &script]);
             let out = cmd.output().unwrap();
             let told = format!(
