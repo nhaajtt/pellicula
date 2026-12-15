@@ -316,3 +316,102 @@ fn a_decode_that_is_killed_leaves_nothing_that_is_not_whole() {
 fn a_decode_that_is_killed_at_five_moments_leaves_nothing_that_is_not_whole() {
     killed_at(&[0.1, 0.3, 0.5, 0.7, 0.9], "f2-killed-five");
 }
+
+/// Blank `from` to `to` seconds of `a.mp4` (black frames, the time stays) into `name`.
+fn blank(dir: &Path, spans: &[(f64, f64)], name: &str) {
+    let enable: Vec<String> =
+        spans.iter().map(|(a, b)| format!("between(t,{a:.2},{b:.2})")).collect();
+    ffmpeg(
+        &[
+            "-i",
+            "a.mp4",
+            "-vf",
+            &format!("drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{}'", enable.join("+")),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            name,
+        ],
+        dir,
+    );
+}
+
+/// The last body frames of a video are blank but the header copy after them is whole, and the
+/// start is lost beyond repair, so the files come from the table at the end (found by seeking).
+/// A frame that cannot be seen at the end does not change which frames lie before it: the
+/// frames that are there must be found, and the files that come back are the same as when only
+/// the start is lost. (A seeker that took the last readable body frame of a short stretch at the
+/// end for the last frame of the stream gave up on every frame after the first.)
+#[test]
+fn a_blank_end_before_the_header_copy_does_not_stop_the_seeking_reader() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-blank-tail");
+    let files = encode(&s.0);
+    let total = duration(&s.0, "a.mp4");
+    // 45 body frames at the start (4.5 s at hold 3 and 30 fps) lose more than m in some groups;
+    // the header copy is 9 frames (0.9 s); 1.1 s before it, 11 body frames, are blank: the last
+    // stretch the reader looks at holds no body frame (and the table, repaired, is still there)
+    let start = (0.0, 4.5);
+    let tail = (total - 2.0, total - 0.91);
+    blank(&s.0, &[start], "start.mp4");
+    blank(&s.0, &[start, tail], "both.mp4");
+    let only_start = decode(&s.0, "start.mp4", "out-start", &[]);
+    let names_start = judge("start", &only_start, &files, &[]);
+    let both = decode(&s.0, "both.mp4", "out-both", &[]);
+    let names_both = judge("both", &both, &files, &[]);
+    assert!(!names_start.is_empty(), "the start alone gave nothing: nothing was tested");
+    assert_eq!(names_start, names_both, "a blank end changed what comes back: {}", both.err);
+}
+
+/// A copy of FFmpeg under a name whose `ffprobe` does not exist: the length and frame rate of a
+/// video cannot be asked, so the program cannot jump about in it.
+fn ffmpeg_without_ffprobe(dir: &Path) -> std::path::PathBuf {
+    let exe = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .flat_map(|d| [d.join("ffmpeg.exe"), d.join("ffmpeg")])
+        .find(|p| p.is_file())
+        .unwrap();
+    let copy = dir.join(if cfg!(windows) { "ffmpeg-nojump.exe" } else { "ffmpeg-nojump" });
+    fs::copy(exe, &copy).unwrap();
+    copy
+}
+
+/// Reading only part of the video cannot be done (no timing): a read from the start of a video
+/// that is lost at its start cannot give the files either, but the table at the end can be read
+/// once the whole video has been read once and kept. The files that come back are those that
+/// come back when jumping works, with `decode` and with `--only`, and the message says what was
+/// done.
+#[test]
+fn when_jumping_does_not_work_the_whole_video_is_read_once_and_the_table_still_gives_files() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let s = Scratch::new("f2-read-once");
+    let files = encode(&s.0);
+    blank(&s.0, &[(0.0, 4.5)], "start.mp4");
+    let jumping = decode(&s.0, "start.mp4", "out-jump", &[]);
+    let names = judge("jumping", &jumping, &files, &[]);
+    assert!(!names.is_empty(), "nothing came back with jumping: nothing was tested");
+    let slow = ffmpeg_without_ffprobe(&s.0);
+    let slow = slow.to_str().unwrap();
+    let got = decode(&s.0, "start.mp4", "out-slow", &["--ffmpeg", slow]);
+    let slow_names = judge("read once", &got, &files, &[]);
+    assert_eq!(names, slow_names, "{}", got.err);
+    assert!(got.err.contains("reading all of it once"), "no word of the slow way: {}", got.err);
+    let one = decode(
+        &s.0,
+        "start.mp4",
+        "out-slow-one",
+        &["--ffmpeg", slow, "--only", "album/zz-last.txt"],
+    );
+    let one_names = judge("read once --only", &one, &files, &["zz-last.txt"]);
+    assert_eq!(one_names, vec!["zz-last.txt".to_owned()], "{}", one.err);
+}

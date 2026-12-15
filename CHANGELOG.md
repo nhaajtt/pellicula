@@ -43,6 +43,13 @@
   data frames has 7 groups of parity where it had 3 to 5 (1 MB at `balanced`: 17.8 s of video instead of
   13.5 s). Videos made by the build before this one are not read: format 2 has not been released.
 
+- Format 2: reading a video by jumping no longer gives up when the last body frames of the video are
+  lost but the header copy after them is whole (the program took the last frame it could read at the
+  very end for the last frame of the stream and called every frame after the first lost). When jumping
+  does not work at all (no `ffprobe`, no usable timing) `decode` and `decode --only` read the whole video once,
+  keep the frames in a scratch file and read the table and the files from that, so that the files that
+  are whole come back instead of nothing.
+
 - Format 2: when the last volume of a set is missing, the message says what to
   look for (the next video is not here, or the end of this one is cut off).
 
