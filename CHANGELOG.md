@@ -50,6 +50,14 @@
   keep the frames in a scratch file and read the table and the files from that, so that the files that
   are whole come back instead of nothing.
 
+- Format 2: the description in the leader now lasts 250 video frames (the last picture is held on),
+  so that the body begins where x264, with its default key frame distance, puts a key frame. A body
+  that begins between two key frames came out of a 720p re-encode at 7 Mbit/s with 413 of 906 frames
+  lost; with the longer description that cell is whole, and in 23 x264 cells (1080p and 720p, 1.6 to
+  21 Mbit/s, `balanced`) the video with the leader is not worse than the one without. A re-encode with
+  a key frame every 60 frames still loses more frames with the leader (175 of 970) than without (9).
+  The leader is 4.3 seconds longer (130 frames).
+
 - Format 2: when the last volume of a set is missing, the message says what to
   look for (the next video is not here, or the end of this one is cut off).
 

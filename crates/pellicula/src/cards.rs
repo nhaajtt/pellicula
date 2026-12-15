@@ -159,6 +159,9 @@ pub(crate) fn cards(version: &str, pictures: usize) -> Vec<(Vec<u8>, u32)> {
     ]
 }
 
+/// Video frames between two key frames that x264 puts when it is not told otherwise.
+const KEY_DISTANCE: u32 = 250;
+
 /// Everything a volume begins with, in order: each picture and how many video frames it is
 /// shown for. The two cards, then the description of the format.
 ///
@@ -173,6 +176,14 @@ pub(crate) fn leader(fps: u8) -> anyhow::Result<Vec<(Vec<u8>, u32)>> {
         .map(|(luma, seconds)| (luma, seconds * u32::from(fps)))
         .collect();
     shown.extend(described.into_iter().map(|luma| (luma, u32::from(pellicula_codec::CARD_HOLD))));
+    // The description lasts 250 video frames, the key-frame distance x264 uses unless told
+    // otherwise, so that a re-encode which puts a key frame where the cards change to the
+    // description puts the next one on the first body frame. A body that does not begin on a
+    // key frame came out with 40 % of its frames unreadable at 720p and 7 Mbit/s (PROOFS.md).
+    let used: u32 = shown.iter().skip(3).map(|(_, n)| n).sum();
+    if let Some(last) = shown.last_mut() {
+        last.1 += KEY_DISTANCE.saturating_sub(used);
+    }
     Ok(shown)
 }
 

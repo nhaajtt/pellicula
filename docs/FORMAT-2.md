@@ -721,6 +721,14 @@ in condensed form. It is the same bytes for every video of a given revision: no
 stream id, size, date or name goes into it. The text of this revision has 13 118 bytes:
 20 + 20 frames, 4 s.
 
+The last picture of the description is shown longer, so that the description as a whole lasts
+250 video frames (8.3 s at 30 fps; 120 of them are the 40 pictures, the rest is the last picture
+held on). A re-encode with x264 puts a key frame every 250 frames unless told otherwise and
+one where the cards change to the description, so its next key frame is the first body frame.
+A body that does not begin on a key frame came out with 40 % of its frames unreadable at
+720p and 7 Mbit/s, one that does came out whole (`docs/PROOFS.md`, B1). It is a help for that
+encoder, not a promise for every encoder; a reader does not depend on it.
+
 Measured with a 25 782-byte text (39 + 39 frames, 7.8 s): all of it
 was read after 720p at 800 and 900 kbit/s and at 1.0, 1.5 and 2.5 Mbit/s, and
 after 480p at 700 kbit/s; it was not read after 720p at 700 kbit/s or 480p at
@@ -736,8 +744,8 @@ all were "no frame" and the control frames of version 1 were read
 (`f2/check_v2_skipped.py`).
 
 **Finding the first body frame without reading the leader.** The leader must
-not cost a reader that jumps (`list`, `--only`) the frames it holds (870 at 30 fps with the text of this
-revision: 750 of the cards and 120 of the description). A reader finds the start of the body
+not cost a reader that jumps (`list`, `--only`) the frames it holds (1 000 at 30 fps with the text of this
+revision: 750 of the cards and 250 of the description). A reader finds the start of the body
 this way, and each step may be wrong without any harm, because a frame that
 was passed over wrongly is found by the search of chapter 6 or rebuilt from its
 group:
