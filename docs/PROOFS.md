@@ -41,11 +41,13 @@ margin of 12 + 3 * hold frames before the guess.
 
 ## A3. The Python reader with several depths
 
-`format2_python.rs`: `reference/decode2.py` against the program, for depth 3 with a hole of one
-second cut out (10 body frames, inside `D * m` = 18) that the groups repair; depth 5 with a stream
-shorter than one superblock (the rule for the number of groups); depth 7 with a hole. Files from
-both readers equal the files stored, byte for byte. The program writes odd depths only (an even depth
-is refused), so even depths were not tried. The other direction (a reader written from the document
+`format2_python.rs`: `reference/decode2.py` against the program, for depth 7 with a hole of one
+second cut out (10 body frames, inside `D * m`) that the groups repair; depth 7 with a stream
+shorter than one superblock (the rule for the number of groups); depth 13 with a hole. Files from
+both readers equal the files stored, byte for byte. Since the change of the groups (see B1, "after")
+the program writes depth 1, 7, 11 or 13 and refuses every other, and the Python reader refuses a
+header with another ("unknown group depth"); the earlier tests for depth 3 and 5 are gone with it.
+Depth 11 is covered by the test vectors (`research/format2/vectors.json`, checked in `layout2.rs`). The other direction (a reader written from the document
 reading what the program writes is the test above; frames written by the Python model and read by the
 program are `research/format2/vectors.json`, checked in `layout2.rs`).
 
@@ -100,17 +102,119 @@ effect for even depths and B-frames and answered with odd depths; it holds for a
 factor with the period. Where `e` is 11 (a stream of 2 453 data frames or more) the model shows
 no such cell for these rates and format 2 is better (6 000 data frames, 30 to 25 fps: 818 data frames
 lost against 1 144). It matters at hold 1 (`balanced`, `fast`, `max`); at hold 3 the period in frames of
-the stream is not a whole number and was not seen. **This is not mended**: a cure changes how frames are
-given to groups (chapter 4) and with it the document, the Python reader and the test vectors, and it
-trades against the repair of a hole of `D * m` frames. It has to be decided before the format is frozen
-(see "Open").
+the stream is not a whole number and was not seen. **Mended afterwards** (the main session decided):
+chapter 4 now allows 1, a count below 7, or 7, 11 and 13 groups and nothing else; see "B1 again"
+below. The text above is what was measured before.
 
 The third cell, 720p at 7 Mbit/s, is not the layout. It comes out the same with four different
 albums (see Repeats), and at 8 and 9 Mbit/s format 2 loses a few frames too (62 and 6 of 906) where
 format 1 does not. Made without the leader (`--no-leader`) the same video at 7 Mbit/s is whole, with 4
 of 906 frames lost. So the cause is the leader (three cards of 25 s and the description frames):
 at a fixed bitrate the video spends bits on them and the encoder leaves less for the body frames. This
-is a measured cause, not a proven mechanism, and the leader is part of the default.
+was a measured cause, not a proven mechanism; it was looked at again afterwards (see "B1b").
+
+### B1 again, after the groups were changed
+
+The change (chapter 4, `layout2.rs`, `decode2.py`, `tools/loss.py`, the vectors): the number of groups
+`e` of a superblock with `r` data frames is 1 when `r <= k`, `r` when `r < 7`, and otherwise 7, 11 or
+13 (the largest at most `min(D, r)` for a stream with a full superblock; for a shorter one the smallest
+that gives about one group per `k` frames, or the largest that fits), and `D` is 1, 7, 11 or 13. A
+frame rate change drops every 10th, 15th, ... frame, and 7, 11 and 13 share no factor with 2, 3 or 5.
+A model of the layout (`groups-sim3.py`, not in the repository) finds no change of 24, 25, 30, 48, 50
+or 60 fps to any rate above the spare that loses a group, at 200 to 6 000 data frames.
+
+Measured with `tools/matrix.py run WORK OUT.jsonl --pellicula PROGRAM --presets balanced,safe --workers 2
+--kb 3500 --seed 11 --only "30 to "` (format 1 and 2, same album as before, 970 body frames),
+and the same with `--presets max --only "60 to "`:
+
+| Cells | Whole in both | Nothing in both | Format 1 nothing, format 2 whole | Format 2 worse |
+|---|---|---|---|---|
+| `balanced` and `safe`, 30 to 29 ... 15 fps (30 cells) | 18 | 9 | 3 (balanced 30 to 26, 25, 24) | 0 |
+| `max`, 60 to 59, 50, 48, 45, 40, 30, 25, 24, 20, 15 fps (10 cells) | 1 | 9 | 0 | 0 |
+
+The two cells that were worse, `balanced`: 30 to 28 fps, format 1 whole with 17 of 32 spare used,
+format 2 whole with 10 of 32 (65 of 970 frames lost); 30 to 27 fps, format 1 26 of 32, format 2
+14 of 32 (97 lost). With three more albums (seeds 12, 13, 14) the same: whole in both, the same spare.
+Where both are nothing the cut-off lies at 23 fps and below for 30 fps, and below 60 to 59 fps for `max`
+(55 of 219 frames lost at 60 to 45, 109 at 60 to 30), as in format 1. Not repeated after this change: the
+x264, VP9, AV1 and picture cells of the first run (the groups do not change what a re-encode costs per frame;
+x264 and the leader are in B1b), and the 4 000-frame and larger albums.
+
+**What it costs**: a stream of 224 data frames to a few thousand has 7 groups where it had 3 to 5, so up
+to 4 groups more parity (chapter 4, seconds table: 1 MB at `balanced` 13.5 s, now 17.8 s; 1 MB at `safe`
+40.5 s, now 53.3 s). A frame lost has its group spread over a whole superblock (stride `e`), so
+rebuilding one frame reads frames from a wider stretch: with `D` = 7 and groups of 10 + 6 one superblock
+is 112 frames; `list` on an album of 262 body frames with the first second cut read 401 of 786 video
+frames where it had read fewer than 40 %. The tests that had groups of 10 + 6 with depth 3 (burst
+capacity 18 frames) now use 5 + 3 (`format2.rs`, `format2_kinds.rs`), 4 + 2 (`format2_volumes.rs`)
+with depth 7, so that the hole they cut is again just beyond what the groups repair; the aim of each
+test (a hole beyond repair, `list` below 40 % of the frames) was not changed.
+
+### B1b. The leader costs the body (x264 720p, 7 Mbit/s)
+
+The cell: format 2, `balanced`, 3 MB album, x264 two-pass 720p 7 Mbit/s: with the leader 413 of 906
+body frames lost, without it whole (4 lost). Found with `ffprobe` (packets, frame types) and re-encodes
+of pieces made with `ffmpeg` filters (`proofs/p3` in the working folder; the video of the leader
+was cut into the 25 s of cards and the description, and a made-up leader was put before the same body):
+
+| Body preceded by | Leader | Body bit rate | Frames lost | Key frame on the first body frame |
+|---|---|---|---|---|
+| nothing (no leader) | 0 s | 6.08 Mbit/s | 1 of 970 | yes (the first frame) |
+| the real cards and description | 29.6 s | 5.23 | not counted (the reader of that build gave up, see Case 157) | no |
+| the three cards only | 25.0 s | 5.26 | 255 of 970 | no |
+| black | 25 s | 6.28 | 0 | yes (25.0 s = 3 * 8.33) |
+| black | 23 s | 5.09 | 410 | no |
+| the first card five times | 25 s | 6.36 | 0 | yes |
+| the first card once | 5 s | 4.98 | 404 | no |
+| the cards and 1 s of random pictures | 26 s | 4.91 | 390 | no |
+
+The video is the same body in all rows. With the real leader the bits per second of the body are 7.4, 6.3,
+6.0, 5.4 and then 3.1, 3.5, 3.9 Mbit/s in the fifth to seventh second, where the video with no leader stays
+at 5.2 to 6.7 (`ffprobe` packet sizes); in the cards-only row the map names the lost frames at 0:00:30 to
+0:00:31, 5 to 6 s after the body begins, and 255 of them. `ffprobe -show_frames` at the boundary: when the body starts on a key frame the body
+has the pattern I B B B P (B frames of 20 to 23 kB); when it does not, the first body frame is a P frame
+(31 kB) and every frame after it in the 1.3 s looked at is a P frame of 22 to 26 kB, no B frame.
+x264 with its default 250-frame key distance has its key frames where the picture changes
+(card to card, cards to description) and 250 frames later; the body of the real leader (889 frames)
+began about 110 frames before the key frame that comes 250 frames after the cards. The scene change to the body (flat text to the noise of
+data) is not taken as a scene cut by x264 in these videos.
+So the cause is **where the body begins relative to the encoder's key frames**, not the number of bits the
+leader uses (the cards cost 0.15 MB in 25 s, the whole leader 0.8 MB) and not the sharp letters (a black
+leader of 25 s is as good as the cards when it ends on a key frame, a black one of 23 s as bad). The
+mechanism by which a body that does not begin on a key frame gets fewer bits for its whole length (not
+only at the start) was not found; the table is what was measured.
+
+The change: the description is now 250 video frames long (the last picture is held on; `cards.rs`,
+chapter 8), so that the body begins 250 frames after the cards change to the description, which is
+where x264 puts a key frame with the default `keyint`. Measured with the program built from this
+change, `tools/matrix.py run ... --formats 2 --presets balanced --kb 3500 --seed 11 --only "x264 "` (23
+cells and the control: 1080p and 720p, 1.6 to 21 Mbit/s: 1.6, 2.7, 3.3, 4, 5, 6, 7, 8, 9, 10.5, 21, and 2 at
+1080p only), with the
+leader and with `--encode-args=--no-leader`:
+
+| | Whole with the leader | Whole without | Leader worse than none |
+|---|---|---|---|
+| 24 rows (the control and 23 x264 cells) | 11 | 11 | **0** |
+
+The cells where the leader came out the better one: 1080p 7 Mbit/s (leader whole, 0 lost; no leader whole but
+32 lost frames, 7 of 32 spare used), 720p 7 Mbit/s (leader whole, 0 lost; no leader 17 lost, 3 of 32), and
+1080p 5 Mbit/s, 720p 6 and 5 Mbit/s (nothing in both; 421 lost against 553, 854 against 931, 856 against
+955). All the others are equal. The earlier cell (720p 7 Mbit/s) is whole, 0 of 970 lost. This holds for the `balanced`
+setting and one album (seed 11); `safe` was started (11 of 24 cells with the leader, the same
+outcomes as without it where compared) and not finished, and the other albums were not repeated.
+
+**Not reached everywhere.** The help is for x264 with its default `keyint`; a re-encode with another key
+distance gets it by chance. The same 720p 7 Mbit/s two-pass encode with `-g` 60, 120 and 250 (one album):
+
+| `-g` | Old leader (889 frames) | New leader (1 000 frames) | No leader |
+|---|---|---|---|
+| 250 | 546 lost, not decodable | 20 lost, ok (4 of 32 spare used) | 0 |
+| 120 | 6 lost | 4 lost | 0 |
+| 60 | 423 lost, not decodable | 175 lost, decodable (27 of 32 used) | 9 |
+
+So with a key frame every 2 seconds (`-g 60`) the leader is still worse than none (175 lost against 9)
+though it is no longer fatal. Other encoders (hardware encoders, VP9, AV1, other sites) were not measured
+with the new leader at all. The leader is longer by 130 frames (4.3 s at 30 fps; the description of the current text is 120 frames and now lasts 250), which cost nearly nothing in bits.
 
 ## B2. Random loss
 
@@ -150,15 +254,53 @@ measured at this scale**, and these figures say nothing about how likely a loss 
 survived with the default.
 
 **Fewer than the spec says: 1 case** (`safe`, case 157, 27.9 % lost in runs). The spec says that two
-files at the end of the stream, whose chunks are whole, come back; the program wrote nothing. Cause so
-far: the first data frames of the stream (the first chunk) are lost, so the linear read ends at once;
-the program then tries to read the table through the seeking reader, which reports "data frame 196 lost
-beyond repair" although a read from the start rebuilds that frame (`verify --map` says only 51 other
-data frames are lost); and having failed to read the table by seeking it walks the records from the
-start, which needs the first chunk. So the fault is in the seeking reader (a frame it calls lost that is
-not) or in what is done when it fails. A test with 24 random patterns of 5 to 30 % loss over an
-in-memory video (`seek2.rs`, `frames_lost_at_random_are_found_...`) passes, so the fault shows only with
-a real video (FFmpeg seeking, hold 3, keyframes). Not yet found; the video is kept for the next try.
+files at the end of the stream, whose chunks are whole, come back; the program wrote nothing. Cause
+(found afterwards, see "Case 157" below): the first data frames of the stream are lost, so the linear
+read ends at once and the table is read through the seeking reader, which called data frame 196 lost
+beyond repair although a read from the start rebuilds it.
+
+### Case 157
+
+Found with the video of case 157 (`proofs/dbg157/worn.mp4`) and a debug build of the seeker. The last 11
+body frames of the video (sequences 227 to 237) are lost; the header copy after them is whole. `probe_end`
+looked at the last 1.8 s, found the copy (so the length of the stream) but no body frame, and `seek_reader`
+then used as the last anchor the end of the video with the sequence of the *first* anchor. Every frame
+after the first was then "beyond the last anchor" and answered lost, including frame 196 and the table
+frames. A read from the start rebuilds them. Fixed in `f2.rs`: the last window is widened once (four times)
+when only the end marker was found, and if still no body frame is there the last anchor is guessed from the
+plan (the next volume's first sequence, or the plan's last frame, at the time before the copy). Test,
+red first with a real video made in the test (`format2_kinds.rs`,
+`a_blank_end_before_the_header_copy_does_not_stop_the_seeking_reader`: start blank 0 to 4.5 s and the last
+body frames blank): before the fix "cannot read the container: data frame 1 of the stream is lost beyond
+repair", after it the same files as with only the start blank.
+
+When reading the table by seeking fails for any reason other than a wrong key, `decode` and `decode --only`
+now read the whole video once, keep the body frames in a scratch file, and read the table and the files from
+that, saying "reading only part of this video did not work (...); reading all of it once"; the table is then
+read from the kept frames, or the records are walked over them if the table is lost (test
+`when_jumping_does_not_work_the_whole_video_is_read_once_and_the_table_still_gives_files`, with a copy of
+FFmpeg that has no `ffprobe` beside it). The slow path costs time on a video that cannot be read at all:
+`half.mp4` (half of a video) takes 8 to 12 s per command, an empty or noise file 1 to 2 s.
+
+## B6. Size, speed, memory (the part without FFmpeg)
+
+`crates/pellicula-codec/tests/stream_big.rs` (ignored, `--ignored`): `Encoder2` (depth 11, groups 223 + 32,
+cell size 4) is fed bytes of a generator, its frames go one by one to `Reader2` through a
+`BodySource` that never keeps a frame, and the checksum of what the reader returns is compared with the
+checksum of what the generator gave. No FFmpeg, no pictures. Run through `proofs/peak.py` (polls the peak working set of the
+process every 0.1 s):
+
+| Bytes | Frames | Time | Peak working set | Checksums equal |
+|---|---|---|---|---|
+| 1 MiB | 79 | 0.3 s | 2.0 MiB (too fast to be polled well) | yes |
+| 20 MiB | 1 568 | 0.9 s | 51.2 MiB | yes |
+| 200 MiB | 15 679 | 8.3 s | 75.3 MiB | yes |
+| 4 GiB | 321 096 | 125.4 s (34 MB/s) | 75.8 MiB | yes |
+
+The peak stops growing at about 75 MiB (writer and reader in one process: one superblock each, about
+34 MB). Not measured: the size of the video and the time of `encode` and `decode` with FFmpeg for 1, 20 and
+200 MB (the matrix shows the size of the 3 MB album: 15 to 26 MB depending on the setting), and a stream
+of 4 GiB through the real programs.
 
 ## Repeats
 
@@ -178,8 +320,13 @@ is 11 or small. The model was not kept in the repository.
 
 ## Open
 
-- B1: the three cells where format 2 is worse (above), and a cure for periodic loss that the main
-  session has to decide, because it changes the format.
-- B2: the one case where the program returned less than the spec says (above).
-- Not done: B3 to B8, and A4 (see the report: `format2` and `format2_volumes` take 653 and 725 s of
-  wall time under load, they were not made shorter).
+- B1: the cells with a key distance other than 250 (`-g 60`: 175 lost frames with the new leader, 9 without),
+  other encoders, the `safe` setting with the leader (11 of 24 cells), and the x264, VP9 and AV1 cells at
+  the 0.45 MB size were not repeated after the groups changed.
+- B2: the 800 cases were started again with the new groups; see the result lines in the report (not
+  finished when this was written, unless a table above says so). Case 157 is explained and fixed.
+- Not done: B3 (hostile input in a child process with a memory and time limit), B4 (fuzz targets
+  for header2, layout2, the table, the leader text and the seek index; nothing was written or run),
+  B5 (kill and full disk), B7 (frozen videos), B8 (build with Rust 1.87: not installed).
+  B6 only the part without FFmpeg (above). A4: `format2` and `format2_volumes` took 457 and 1 601 s of
+  wall time under load; they were not made shorter.
