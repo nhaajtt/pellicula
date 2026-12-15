@@ -4,7 +4,7 @@
 //! no group: it can open only the files whose access list names it (and the
 //! system folders that name every AppContainer), and, given no capability, it
 //! can neither reach the network nor open sockets. Here the program gets
-//! exactly the files named in [`Spec`] and the folder it is installed in; it
+//! exactly the files named in `Spec` and the folder it is installed in; it
 //! may not start another program; and it is killed when the calling process
 //! ends.
 //!

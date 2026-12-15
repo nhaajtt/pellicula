@@ -133,7 +133,7 @@ pub fn read_recipients(path: &Path) -> Result<Vec<Recipient>> {
 }
 
 /// What opens a video made with `passphrase`, however 0.6.0 may have read
-/// it when the video was made: see [`passphrase_variants`]. The work the
+/// it when the video was made: see `passphrase_variants`. The work the
 /// video may ask for is capped, so a crafted video cannot keep the CPU busy
 /// for hours.
 #[must_use]
@@ -377,13 +377,19 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Remove every right to `path` but the current user's. Windows gives a new
-/// file the rights of its folder, which often include other accounts.
+/// file the rights of its folder, which often include other accounts; where
+/// the folder passes none on (a runner's temporary folder, seen with an
+/// administrator's token) the file gets the default rights of the token
+/// instead, as rights of its own: the system and the administrators group
+/// next to the user. Both are taken away by name (S-1-5-18 and S-1-5-32-544),
+/// so the user is the only one left.
 #[cfg(windows)]
 fn user_only(path: &Path) -> Result<()> {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
     let user = std::env::var("USERNAME").context("cannot tell which user this is")?;
     let mut cmd = std::process::Command::new(Path::new(&root).join("System32").join("icacls.exe"));
     cmd.arg(path).arg("/inheritance:r").arg("/grant:r").arg(format!("{user}:(F)"));
+    cmd.args(["/remove", "*S-1-5-18", "*S-1-5-32-544"]);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
     crate::sandbox::quiet(&mut cmd);
     let status = cmd.status().context("cannot restrict the key file to your account")?;
