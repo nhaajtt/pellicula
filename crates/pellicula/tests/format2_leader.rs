@@ -167,11 +167,11 @@ fn every_video_begins_with_the_description_and_still_reads() {
 
 /// Leader frames cut off: everything but the leader is read, every way there is. `all` tries
 /// five cut ends; otherwise the middle of the first card and the end of the leader stand for them.
-fn cut_the_leader(all: bool) {
+fn cut_the_leader(all: bool, name: &str) {
     if !have_ffmpeg() {
         return;
     }
-    let (s, files) = with_leader("f2-leader-cut");
+    let (s, files) = with_leader(name);
     // 5 s + 10 s + 10 s of cards, then 38 frames shown 3 times at the 30 fps of the safe setting
     let leader_end = 25.0 + 38.0 * 3.0 / 30.0;
     // the cut ends: in the first card, in the second, in the third, in the description, at the end of the leader
@@ -195,14 +195,14 @@ fn cut_the_leader(all: bool) {
 
 #[test]
 fn cutting_the_leader_off_costs_nothing_but_the_leader() {
-    cut_the_leader(false);
+    cut_the_leader(false, "f2-leader-cut");
 }
 
 /// Five cut ends: slow, run before a release (`--include-ignored`).
 #[test]
 #[ignore = "slow: five re-encodes of the cut video; run before a release"]
 fn cutting_into_every_part_of_the_leader_costs_nothing_but_the_leader() {
-    cut_the_leader(true);
+    cut_the_leader(true, "f2-leader-cut-all");
 }
 
 /// The description is read after a video site's re-encodes (what the chapter says it survives).
