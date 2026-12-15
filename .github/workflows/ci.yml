@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
   schedule:
     - cron: "17 4 * * *" # daily, so new advisories are caught without a push
