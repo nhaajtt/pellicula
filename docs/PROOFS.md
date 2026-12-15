@@ -231,33 +231,28 @@ age chunk it lies in and so the files whose records touch it, and no others; whe
 is lost the files before the first lost chunk. It then compares with the files the program wrote, byte for
 byte.
 
-800 cases (200 for each of `safe`, `balanced`, `fast`, `max`), no case failed to run.
+800 cases (200 for each of `safe`, `balanced`, `fast`, `max`), run again after the groups were
+changed, with the program of commit `e569e3b` (groups of 28 data and 4 parity frames, depth 7; the
+first run, with depth 3, is in the git history of this file). No case failed to run.
 
 | Setting | Cases | Exactly as the spec says | Fewer than it says | More than it says | Files back / promised / stored | Whole / promised whole |
 |---|---|---|---|---|---|---|
-| safe | 200 | 199 | 1 | 0 | 793 / 795 / 1 600 | 48 / 48 |
-| balanced | 200 | 198 | 0 | 2 | 744 / 739 / 1 600 | 41 / 41 |
-| fast | 200 | 196 | 0 | 4 | 855 / 849 / 1 600 | 44 / 44 |
-| max | 200 | 199 | 0 | 1 | 871 / 867 / 1 600 | 37 / 37 |
+| safe | 200 | 200 | 0 | 0 | 661 / 661 / 1 600 | 55 / 55 |
+| balanced | 200 | 199 | 0 | 1 | 660 / 659 / 1 600 | 48 / 48 |
+| fast | 200 | 199 | 0 | 1 | 725 / 723 / 1 600 | 49 / 49 |
+| max | 200 | 200 | 0 | 0 | 682 / 682 / 1 600 | 42 / 42 |
 
-No wrong file was ever written (0 files in 800 cases differed from the original). The "more" cases
-are cases where the table is lost together with a chunk: the program hops over the records by their
-lengths and returns files after the lost chunk, which the promise (only the files before it) does not
-claim. Every file it returned was correct.
+Before (depth 3): 199, 198, 196 and 199 of 200 exactly as the spec says, with 1 case fewer
+(case 157, now explained and fixed) and 7 cases more. Now no case is fewer than the spec says and
+2 are more. No wrong file was ever written (0 files in 800 cases differed from the original). The
+two "more" cases are cases where the table is lost together with a chunk: the program hops over the
+records by their lengths and returns files after the lost chunk, which the promise does not claim.
+Every file it returned was correct. The number of cases that come back whole differs from the first run (55 against 48 for `safe`, and so on in the other three); the cases are not the same frames (the layout changed), and the reason was not examined.
 
-By loss (the `safe` setting; the other three look alike): 0 to 5 % lost, 27 cases, 26 whole (promised 26);
-5 to 10 %, 37 cases, 19 whole (19); 10 to 12.5 %, 19 cases, 2 whole (2); 12.5 % and more, 117 cases,
-1 whole (1). The share that comes back whole falls with the loss, as the groups say. The groups used
-here are small (32 frames, 4 parity), so a chance pile-up of more than 4 lost frames in one group is
-much more likely than with the default groups (255 frames, 32 parity); **the default shape was not
-measured at this scale**, and these figures say nothing about how likely a loss of 5 % is to be
-survived with the default.
-
-**Fewer than the spec says: 1 case** (`safe`, case 157, 27.9 % lost in runs). The spec says that two
-files at the end of the stream, whose chunks are whole, come back; the program wrote nothing. Cause
-(found afterwards, see "Case 157" below): the first data frames of the stream are lost, so the linear
-read ends at once and the table is read through the seeking reader, which called data frame 196 lost
-beyond repair although a read from the start rebuilds it.
+The groups used here are small (32 frames, 4 parity), so a chance pile-up of more than 4 lost frames
+in one group is much more likely than with the default groups (255 frames, 32 parity); **the default
+shape was not measured at this scale**, and these figures say nothing about how likely a loss of 5 %
+is to be survived with the default.
 
 ### Case 157
 
@@ -318,15 +313,26 @@ and 24 (6 000 frames, 30 to 25: 818 against 1 144). At 300 data frames it is for
 30 to 24 and worse at 30 to 25 (50 against 43), so format 2 is not better everywhere even where `e`
 is 11 or small. The model was not kept in the repository.
 
+## B8. Rust 1.87 (the declared minimum)
+
+`rustup toolchain install 1.87.0 --profile minimal`, then `cargo +1.87.0 build --workspace --release
+--locked` fails before compiling: `pellicula-gui` needs a newer compiler through its dependencies
+(`eframe`, `egui` 0.38 and others need rustc 1.95; `image`, `rfd`, `vello_*` and `fearless_simd` 1.89 to
+1.92; 17 lines in all, log `b8.log`). So **the workspace as a whole does not build with 1.87**, and
+`rust-version = "1.87"` in `Cargo.toml` is not true for the GUI crate. The three crates of the
+format, the codec and the command line were built and tested with 1.87.0
+(`cargo +1.87.0 test --release --locked -p pellicula-format -p pellicula-codec`): all tests passed
+(5, 7, 5, 4, 15, 42 tests in the files; 0 failed). The tests of the command line crate were only
+compiled with 1.87 (`--no-run`), not run.
+
 ## Open
 
 - B1: the cells with a key distance other than 250 (`-g 60`: 175 lost frames with the new leader, 9 without),
   other encoders, the `safe` setting with the leader (11 of 24 cells), and the x264, VP9 and AV1 cells at
   the 0.45 MB size were not repeated after the groups changed.
-- B2: the 800 cases were started again with the new groups; see the result lines in the report (not
-  finished when this was written, unless a table above says so). Case 157 is explained and fixed.
+- B2: done again (800 cases, above).
 - Not done: B3 (hostile input in a child process with a memory and time limit), B4 (fuzz targets
   for header2, layout2, the table, the leader text and the seek index; nothing was written or run),
-  B5 (kill and full disk), B7 (frozen videos), B8 (build with Rust 1.87: not installed).
+  B5 (kill and full disk), B7 (frozen videos), B8 only in part (below).
   B6 only the part without FFmpeg (above). A4: `format2` and `format2_volumes` took 457 and 1 601 s of
   wall time under load; they were not made shorter.
