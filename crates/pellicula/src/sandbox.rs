@@ -522,21 +522,30 @@ mod macos_tests {
         std::fs::create_dir_all(&room).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("secret.txt"), "secret\n").unwrap();
+        // What was run and what came of it goes into the message of a failed check, so that a
+        // runner where the profile does not hold shows how (the command line, the exit code, stderr).
         let run = |script: String| {
-            download_command(OsStr::new("/bin/sh"), &room, &[])
-                .unwrap()
-                .args(["-c", &script])
-                .status()
-                .unwrap()
-                .success()
+            let mut cmd = download_command(OsStr::new("/bin/sh"), &room, &[]).unwrap();
+            cmd.args(["-c", &script]);
+            let out = cmd.output().unwrap();
+            let told = format!(
+                "{cmd:?}: {:?}, stderr: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (out.status.success(), told)
+        };
+        let check = |script: String, allowed: bool| {
+            let (ok, told) = run(script.clone());
+            assert_eq!(ok, allowed, "{script}: {told}");
         };
         let (room_s, other_s) = (room.display(), other.display());
-        assert!(run(format!("echo hi > '{room_s}/a'")));
+        check(format!("echo hi > '{room_s}/a'"), true);
         assert!(room.join("a").is_file());
-        assert!(!run(format!("echo hi > '{other_s}/b'")));
+        check(format!("echo hi > '{other_s}/b'"), false);
         assert!(!other.join("b").exists());
-        assert!(!run(format!("cat '{other_s}/secret.txt'")));
-        assert!(!run(format!("rm '{other_s}/secret.txt'")));
+        check(format!("cat '{other_s}/secret.txt'"), false);
+        check(format!("rm '{other_s}/secret.txt'"), false);
         assert!(other.join("secret.txt").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -370,8 +370,23 @@ fn a_path_nobody_could_open_later_is_refused_before_it_is_created() {
         entries.push(entry(1, &deep[..depth].join("/"), None));
     }
     let bytes = archive(&entries);
-    // Names are legal one by one and the archive lists cleanly; only the
-    // place it is extracted to decides.
+    // Each name is short, but from the fifth entry on the path is longer than
+    // MAX_PATH. Where the file system stops it first (Windows, at 260 bytes)
+    // that is an I/O error; where it does not, the reader refuses the length
+    // of the entry before anything of it is created.
     let error = unpack(&bytes[..], &dest, 1 << 20).unwrap_err();
-    assert!(matches!(error, ArchiveError::UnsafeName { .. } | ArchiveError::Io { .. }), "{error}");
+    assert!(
+        matches!(
+            error,
+            ArchiveError::UnsafeName { .. }
+                | ArchiveError::Io { .. }
+                | ArchiveError::Malformed("path too long")
+        ),
+        "{error}"
+    );
+    let mut deepest = dest.clone();
+    for part in &deep[..4] {
+        deepest.push(part);
+    }
+    assert!(!deepest.join(&deep[4]).exists(), "the path that is too long was created");
 }
